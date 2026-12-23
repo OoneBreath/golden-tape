@@ -3,7 +3,8 @@
     {
       "ignore_paths": ["docs/*", "examples/*"],   globs on repo-relative paths; * also matches /
       "gates_off": ["env_names"],                 categories that are reported but never block
-      "ignore_hosts": ["internal.example.net"]    hosts `live` does not probe
+      "ignore_hosts": ["internal.example.net"],   hosts `live` does not probe
+      "auth_names": ["withWorkspace"]             your own login checks, when their name does not say so
     }
 
 An unknown key or a wrong type is an error: a typo must not silently switch a check off or on.
@@ -15,7 +16,7 @@ from pathlib import Path
 
 CONFIG = Path(".golden-tape") / "config.json"
 GATES = ("ai_models", "hosts", "routes", "sensitive_files", "env_names")
-KEYS = ("ignore_paths", "gates_off", "ignore_hosts")
+KEYS = ("ignore_paths", "gates_off", "ignore_hosts", "auth_names")
 
 
 class ConfigError(ValueError):

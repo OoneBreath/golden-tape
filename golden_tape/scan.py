@@ -17,7 +17,7 @@ from pathlib import Path
 
 from . import config, routes
 
-SCANNER_VERSION = "0.4.2"
+SCANNER_VERSION = "0.5.0"
 MAX_FILE_BYTES = 1_000_000
 
 SKIP_DIRS = {".golden-tape", ".project-brain", ".claude", ".git", "node_modules", "venv", ".venv", "env", "__pycache__", "build", "dist",
@@ -262,7 +262,8 @@ def scan(root: str | Path, rev: str | None = None) -> dict:
     src = Source(Path(root).resolve(), rev)
     facts = Facts()
     code: dict[str, str] = {}
-    ignore = config.load(root)["ignore_paths"]
+    conf = config.load(root)
+    ignore = conf["ignore_paths"]
     files = [f for f in src.files() if not any(fnmatchcase(f, g) for g in ignore)]
     for path in files:
         if SENSITIVE_NAME.search(path):
@@ -281,7 +282,7 @@ def scan(root: str | Path, rev: str | None = None) -> dict:
         _packages(path, text, facts)
         if path.endswith((".py",) + routes.JS_EXT):
             code[path] = text
-    found, unparsed = routes.extract(code)
+    found, unparsed = routes.extract(code, conf["auth_names"])
     for r in found:
         for where in r["where"]:
             facts.add("routes", r["value"], where, function=r["function"], auth=r["auth"])

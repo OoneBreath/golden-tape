@@ -1,4 +1,5 @@
 """Routes and what protects them: Flask and FastAPI (parsed with `ast`), Express (small tokenizer).
+Django and Next.js, where the address comes from other files, are in django.py and nextjs.py.
 
 The rule everywhere: when in doubt a route is open. A false alarm costs one recorded intent;
 a route wrongly called protected costs the point of the tool.
@@ -28,11 +29,14 @@ NOT_AUTH = re.compile(
     r"(?:service|repo|repository|client|config|settings|url|schema|logger|store)s?$|"
     r"requires?_?(?:json|body|field|param|method|post|get|http|safe|ssl|https|valid)", re.I)
 GENERIC_TAIL = {"required", "any", "verify", "check", "user", "admin"}
+DECLARED: set[str] = set()     # `auth_names` from the config of the repository being read
 
 
 def is_auth(name: str) -> bool:
     """`login_required`, `authController.protect`, `auth.required`; not `auth_ns.doc`, not `get_session`."""
     head, _, tail = name.rpartition(".")
+    if tail in DECLARED:
+        return True
     if NOT_AUTH.search(tail):
         return False
     return bool(AUTH_NAME.search(tail)) or (tail in GENERIC_TAIL and bool(AUTH_NAME.search(head)))
@@ -55,6 +59,19 @@ class Module:
     per_file: set[str] = field(default_factory=set)          # owners whose key needs the file name
     mounts: list[tuple[str, str, bool]] = field(default_factory=list)  # parent var, child expression, guarded
     imports: dict[str, tuple[str, str | None]] = field(default_factory=dict)  # name -> (file, name there)
+
+
+class Files(set):
+    """Paths of the repository, also by file name: large projects ask for them thousands of times."""
+
+    def __init__(self, paths):
+        super().__init__(paths)
+        self.named: dict[str, list[str]] = {}
+        for p in self:
+            self.named.setdefault(p.rpartition("/")[2], []).append(p)
+
+    def ending(self, tail: str) -> set[str]:
+        return {p for p in self.named.get(tail.rpartition("/")[2], ()) if p == tail or p.endswith("/" + tail)}
 
 
 # --- Python --------------------------------------------------------------------------------
@@ -182,7 +199,7 @@ def _py_aliases(tree: ast.Module, lenient: set[str]) -> dict[str, str]:
     return out
 
 
-def _py_target(path: str, level: int, module: str, files: set[str]) -> str | None:
+def _py_target(path: str, level: int, module: str, files: Files) -> str | None:
     """File a Python import points at; None when unknown or ambiguous."""
     tail = module.replace(".", "/")
     if level:
@@ -191,7 +208,7 @@ def _py_target(path: str, level: int, module: str, files: set[str]) -> str | Non
         hits = {c for b in cands for c in (f"{b}.py", f"{b}/__init__.py".lstrip("/")) if c in files}
     else:
         ends = (f"{tail}.py", f"{tail}/__init__.py")
-        hits = {f for f in files if f in ends} or {f for f in files if f.endswith(tuple("/" + e for e in ends))}
+        hits = {e for e in ends if e in files} or files.ending(ends[0]) | files.ending(ends[1])
     return hits.pop() if len(hits) == 1 else None
 
 
@@ -199,7 +216,8 @@ def _python(path: str, tree: ast.Module, aliases: dict, files: set[str]) -> Modu
     mod = Module()
     prefixes: dict[str, str] = {}
     hooks: set[str] = set()
-    for n in ast.walk(tree):
+    nodes = list(ast.walk(tree))
+    for n in nodes:
         if isinstance(n, ast.ImportFrom):
             src = _py_target(path, n.level, n.module or "", files)
             for a in n.names:
@@ -232,7 +250,7 @@ def _python(path: str, tree: ast.Module, aliases: dict, files: set[str]) -> Modu
                         and _hook_guard(n):
                     hooks.add(_name(d.value))
 
-    for fn in (n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))):
+    for fn in (n for n in nodes if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))):
         decs = fn.decorator_list
         found = []
         for i, d in enumerate(decs):
@@ -531,9 +549,11 @@ def _resolve(mods: dict[str, Module], path: str, expr: str, depth: int = 0) -> t
     return None
 
 
-def extract(texts: dict[str, str]) -> tuple[list[dict], list[str]]:
+def extract(texts: dict[str, str], auth_names: list[str] | tuple = ()) -> tuple[list[dict], list[str]]:
     """({value, auth, function, where} per route, Python files that could not be parsed)."""
-    files = set(texts)
+    DECLARED.clear()
+    DECLARED.update(auth_names)
+    files = Files(texts)
     trees, failed = {}, []
     for path, text in texts.items():
         if path.endswith(".py"):
@@ -549,11 +569,17 @@ def extract(texts: dict[str, str]) -> tuple[list[dict], list[str]]:
             aliases[name] = dep if aliases.get(name, dep) == dep else ""
     aliases = {k: v for k, v in aliases.items() if v} | {"": lenient}   # "": names that never reject
     mods = {p: _python(p, t, aliases, files) for p, t in trees.items()}
+    from . import django, nextjs      # they use the helpers above
+    extra = django.read(trees, mods, files)
+    repo = nextjs.Repo(texts, files)
     for path, text in texts.items():
         if path.endswith(JS_EXT):
             mod = _express(path, text, files)
             if mod:
                 mods[path] = mod
+            mod = nextjs.read(path, text, repo)
+            if mod:
+                extra[path] = mod
 
     mounts: dict[tuple[str, str], list[tuple[tuple[str, str], bool]]] = {}
     for path, mod in mods.items():
@@ -572,7 +598,7 @@ def extract(texts: dict[str, str]) -> tuple[list[dict], list[str]]:
         return bool(up) and all(g or protected(parent, seen | {node}) for parent, g in up)
 
     merged: dict[str, dict] = {}
-    for path, mod in mods.items():
+    for path, mod in [*mods.items(), *extra.items()]:
         for r in mod.routes:
             auth = r.auth or ([ROUTER] if protected((path, r.owner)) else [NONE])
             owner = path if r.owner in mod.per_file else r.owner

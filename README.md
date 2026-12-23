@@ -219,7 +219,7 @@ golden-tape check . --ci
 
 | Category | Read from | Blocks when |
 |---|---|---|
-| `routes` | Flask, FastAPI and Express code | a new route is open, or a protected route becomes open |
+| `routes` | Flask, FastAPI, Django, Express and Next.js code | a new route is open, or a protected route becomes open |
 | `hosts` | `http(s)://` addresses in code, templates and settings | a new external host appears |
 | `ai_models` | quoted names: `provider/model` as used by OpenRouter, bare `claude-…`, `gpt-…`, `gemini-…` | a new name appears |
 | `env_names` | `os.getenv`, `os.environ`, `process.env`, `import.meta.env`, Dart `fromEnvironment` | the name is missing from `.env.example`, or was removed from it |
@@ -240,7 +240,7 @@ Good to know:
 
 ## When a route counts as protected
 
-golden-tape reads Python with Python's own parser and Express with a small tokenizer, so comments, strings and
+golden-tape reads Python with Python's own parser and JavaScript with a small tokenizer, so comments, strings and
 multi-line code do not confuse it. It follows imports to see how a router is mounted in another file.
 
 **Flask**
@@ -289,7 +289,49 @@ router.get('/c', handler);                         // protected: comes after rou
 app.use('/admin', requireAuth, adminRouter);       // protects adminRouter in its own file
 ```
 
-**All three:** a check that is the first statement of the function.
+**Django and Django REST framework**
+
+Addresses are followed from the project's `urls.py` through every `include()` and DRF router, so a route reads
+`ANY django:/shop/cart/<pk>/`.
+
+```python
+path("a/", login_required(views.a))                    # protected, as is @login_required on the view
+
+class B(LoginRequiredMixin, ListView): ...             # protected
+class C(ListView, LoginRequiredMixin): ...             # OPEN: after the view class the mixin never runs
+
+class D(APIView):
+    permission_classes = [IsAuthenticated]             # protected
+class E(APIView):
+    permission_classes = [IsAuthenticatedOrReadOnly]   # OPEN: anyone may read
+```
+
+`DEFAULT_PERMISSION_CLASSES` and `LoginRequiredMiddleware` in the settings count, the latter not for DRF views,
+because it does not run for them. An `include()` of an installed package is one open entry (`/accounts/*`).
+
+**Next.js**
+
+Read are route handlers (`app/**/route.ts`), `pages/api/**` and Server Actions. A Server Action is a public POST
+address, even when the page that uses it asks for a login, so each one needs its own check:
+
+```ts
+'use server'
+export async function remove(id: string) {             // protected
+  const session = await auth();
+  if (!session?.user) throw new Error('Unauthorized');
+  await db.item.delete({ where: { id } });
+}
+
+export async function rename(id: string) {             // OPEN: asks, but turns nobody away
+  const session = await auth();
+  ...
+}
+```
+
+A wrapper such as `export const GET = withTeam(handler)` is followed into the file that defines it. Middleware
+(`middleware.ts`, `proxy.ts`) does not count: which paths it covers is decided while it runs.
+
+**Everywhere:** a check that is the first statement of the function.
 
 ```python
 def d():
@@ -307,6 +349,9 @@ would cost you the point of the tool. So these stay open:
 A check is recognised by its name: `login_required`, `requireAuth`, `get_current_user`, `verify_token`,
 `passport.authenticate`, `isAdmin` and similar. Look-alikes such as `get_session` (a database),
 `loginLimiter` (a rate limit) or `optionalAuth` do not count.
+
+If your own check has another name, declare it once in [`config.json`](#settings-configjson):
+`"auth_names": ["withWorkspace"]`. Only do that for something that turns every anonymous caller away.
 
 ## Decisions: intents.md
 
@@ -341,7 +386,8 @@ Optional: `.golden-tape/config.json`.
 {
   "ignore_paths": ["docs/*", "examples/*"],
   "gates_off": ["env_names"],
-  "ignore_hosts": ["internal.example.net"]
+  "ignore_hosts": ["internal.example.net"],
+  "auth_names": ["withWorkspace"]
 }
 ```
 
@@ -350,6 +396,7 @@ Optional: `.golden-tape/config.json`.
 | `ignore_paths` | files not to read at all; `*` also matches `/`, so `docs/*` covers everything below |
 | `gates_off` | still reported, never blocking: `ai_models`, `hosts`, `routes`, `sensitive_files`, `env_names` |
 | `ignore_hosts` | hosts that `live` does not contact |
+| `auth_names` | your own login checks (decorators, middleware, wrappers, permission classes) whose name does not say so |
 
 A misspelled key is an error, not a check that silently stopped working.
 
@@ -436,14 +483,19 @@ golden-tape scan . --rev v1.4.0 -o then.json
 - It does not look for passwords or keys inside code. Use a secret scanner such as gitleaks for that.
 - Express routers mounted in a loop or built by a factory show up as open. So do FastAPI routes whose dependency
   itself depends on the login check, and protection through ASGI middleware.
-- Routes of Django, Next.js, Fastify, NestJS, Rails and others are not read. The other checks (secret files,
+- Django: permissions decided while the app runs (`get_permissions()`) and addresses built in a loop show up as open.
+- Next.js: pages are not listed, only addresses that answer requests by themselves.
+- Routes of Fastify, NestJS, Rails and others are not read. The other checks (secret files,
   hosts, models, environment variables) work there too.
 - Addresses and model names put together at run time are not seen.
 
 ## Questions and problems
 
+**After updating to 0.5 a Django or Next.js project is blocked.** Older versions did not read those routes. Run
+`golden-tape explain .`, look at the open ones, then `golden-tape accept .` once.
+
 **A protected route is reported as open.** Either the check has an unusual name or it sits somewhere golden-tape does
-not follow. Record it: `golden-tape intent . routes "<value>" "checked by our gateway"`. If the pattern is common,
+not follow. For your own check, add its name to `auth_names`. For a single route, record it: `golden-tape intent . routes "<value>" "checked by our gateway"`. If the pattern is common,
 please open an issue with a short example.
 
 **I already have a pre-commit hook (husky, pre-commit, my own).** golden-tape does not touch it and tells you so. Add
@@ -476,6 +528,8 @@ flowchart LR
 |---|---|
 | `golden_tape/scan.py` | reads the files and collects facts |
 | `golden_tape/routes.py` | routes and their protection: Flask, FastAPI, Express |
+| `golden_tape/django.py` | the same for Django and Django REST framework |
+| `golden_tape/nextjs.py` | the same for Next.js |
 | `golden_tape/check.py` | compares with the baseline, decides what blocks |
 | `golden_tape/intents.py` | recorded decisions, the plain-words report |
 | `golden_tape/live.py` | liveness of models and hosts, mail alerts |

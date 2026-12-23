@@ -136,7 +136,7 @@ def explain(result: dict, intents: dict[tuple[str, str], str]) -> str:
     if routes:
         by = {"decorator": 0, "hook": 0, "body": 0, "public-intended": 0, "public-unexplained": 0}
         for r in routes:
-            if r["auth"][0] in ("(before_request)", "(router)"):
+            if r["auth"][0] in ("(before_request)", "(router)", "(admin login)", "(LoginRequiredMiddleware)", "(default permission)"):
                 by["hook"] += 1
             elif r["auth"] == ["(in function)"]:
                 by["body"] += 1
@@ -146,8 +146,8 @@ def explain(result: dict, intents: dict[tuple[str, str], str]) -> str:
                 by["public-intended"] += 1
             else:
                 by["public-unexplained"] += 1
-        L.append(f"\nRoutes: {len(routes)}: {by['decorator']} behind a login decorator or dependency, {by['hook']} behind a "
-                 f"router-wide check, {by['body']} checked in the function, {by['public-intended']} public on purpose, "
+        L.append(f"\nRoutes: {len(routes)}: {by['decorator']} behind a login decorator, wrapper or dependency, {by['hook']} behind a "
+                 f"router-wide or app-wide check, {by['body']} checked in the function, {by['public-intended']} public on purpose, "
                  f"{by['public-unexplained']} public and unexplained")
         for (cat, pattern), reason in intents.items():
             n = sum(r["auth"] == ["(none)"] and find({(cat, pattern): reason}, "routes", r["value"]) is not None

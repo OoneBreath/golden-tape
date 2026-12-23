@@ -48,6 +48,36 @@ class Cli(unittest.TestCase):
         st = subprocess.run(["git", "-C", str(self.root), "status", "--porcelain"], capture_output=True, text=True)
         self.assertNotIn(".golden-tape", st.stdout)
 
+    def test_hook_goes_where_git_looks(self):
+        git = ["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+        subprocess.run(git + ["config", "core.hooksPath", ".hooks"], check=True)
+        run("init", self.root)
+        self.assertTrue((self.root / ".hooks/pre-commit").exists())
+        (self.root / ".hooks/pre-commit").write_text("#!/bin/sh\nnpm test\n")
+        code, _, err = run("hook", self.root)
+        self.assertEqual(code, 2)
+        self.assertIn("golden-tape check .", err)
+        self.assertEqual((self.root / ".hooks/pre-commit").read_text(), "#!/bin/sh\nnpm test\n")
+
+    def test_init_in_a_linked_worktree(self):
+        git = ["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(git + ["commit", "-qm", "a"], check=True)
+        tree = str(self.root) + "-wt"
+        subprocess.run(git + ["worktree", "add", "-q", tree], check=True, capture_output=True)
+        self.assertEqual(run("init", tree)[0], 0)
+        self.assertTrue((self.root / ".git/hooks/pre-commit").exists())
+
+    def test_documentation_is_not_a_dependency(self):
+        run("init", self.root)
+        (self.root / "README.md").write_text("See https://docs.vendor.io, `os.environ['FOO']`, 'openai/gpt-9'\n")
+        self.assertIn("no changes", run("check", self.root)[1])
+
+    def test_reserved_hosts_are_not_dependencies(self):
+        run("init", self.root)
+        (self.root / "app/t.py").write_text("U = ['https://evil.example/x', 'https://api.example.com', 'http://a.test/']\n")
+        self.assertEqual(run("check", self.root)[0], 0)
+
     def test_init_keeps_an_existing_baseline(self):
         run("init", self.root)
         self.add_open_route()

@@ -1,5 +1,5 @@
 {
-  "golden_tape": "0.4.0",
+  "golden_tape": "0.4.1",
   "facts": {
     "endpoints": [
       {
@@ -20,10 +20,6 @@
       }
     ],
     "hosts": [
-      {
-        "value": "github.com",
-        "kind": "external"
-      },
       {
         "value": "openrouter.ai",
         "kind": "external"

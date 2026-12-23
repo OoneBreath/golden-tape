@@ -13,6 +13,7 @@ import argparse
 import json
 import os
 import shlex
+import subprocess
 import sys
 from pathlib import Path
 
@@ -116,9 +117,16 @@ def cmd_accept(a):
     return 0
 
 
+def _git_path(repo: Path, name: str) -> Path:
+    """Where git really looks: follows core.hooksPath and linked worktrees."""
+    out = subprocess.run(["git", "-C", str(repo), "rev-parse", "--git-path", name],
+                         check=True, capture_output=True, text=True).stdout.strip()
+    return repo / out
+
+
 def cmd_init(a):
     repo = Path(a.repo).resolve()
-    if not (repo / ".git").is_dir():
+    if not (repo / ".git").exists():
         print(f"golden-tape: {repo} is not the top of a git repository", file=sys.stderr)
         return 2
     path = chk.baseline_path(repo)
@@ -139,7 +147,7 @@ def cmd_init(a):
 
 
 def _keep_local(repo: Path) -> None:
-    exclude = repo / ".git" / "info" / "exclude"
+    exclude = _git_path(repo, "info/exclude")
     text = exclude.read_text() if exclude.exists() else ""
     if ".golden-tape/" not in text.split():
         exclude.parent.mkdir(exist_ok=True)
@@ -148,12 +156,16 @@ def _keep_local(repo: Path) -> None:
 
 def cmd_hook(a):
     repo = Path(a.repo).resolve()
-    hook = repo / ".git" / "hooks" / "pre-commit"
+    if not (repo / ".git").exists():
+        print(f"golden-tape: {repo} is not the top of a git repository", file=sys.stderr)
+        return 2
+    hook = _git_path(repo, "hooks") / "pre-commit"
     if hook.exists() and HOOK_MARK not in hook.read_text():
-        print(f"golden-tape: {hook} already exists and is not ours; not touching it.", file=sys.stderr)
+        print(f"golden-tape: {hook} already exists and is not ours; not touching it.\n"
+              "Add this line to your own hook:  golden-tape check .", file=sys.stderr)
         return 2
     cmd = _command()
-    hook.parent.mkdir(exist_ok=True)
+    hook.parent.mkdir(parents=True, exist_ok=True)
     hook.write_text(f"""#!/bin/sh
 {HOOK_MARK} (remove this file to disable; skip once with git commit --no-verify)
 {cmd} check "$(git rev-parse --show-toplevel)" || {{

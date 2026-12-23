@@ -1,51 +1,180 @@
 # golden-tape
 
-A build guard for web apps. It keeps a small list of facts your code depends on (AI models, external
-hosts, routes and their protection, environment variables, packages) and stops a commit or a pull request
-that would silently break or expose something.
+[![test](https://github.com/OoneBreath/golden-tape/actions/workflows/test.yml/badge.svg)](https://github.com/OoneBreath/golden-tape/actions/workflows/test.yml)
+![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
+![License MIT](https://img.shields.io/badge/license-MIT-green)
+![No dependencies](https://img.shields.io/badge/dependencies-none-brightgreen)
 
-Python 3.11+, standard library only. Nothing leaves your machine except the liveness checks you run
-yourself. Early version.
+**A build guard for web apps.** It writes down what your app depends on and what it exposes, and stops a
+commit or a pull request that would change that without anyone noticing.
 
-The name: a golden tape is the reference recording every later copy is compared with.
+Someone (you, a colleague or a coding agent) adds a route and forgets the login check. Everything works, the
+tests are green, the review is 600 lines long. golden-tape says:
 
-**What it catches**
+```
+BLOCK routes          added    GET app:/orders/export — new route without auth  (app/main.py:23)
+```
 
-- a route someone added without a login, or a route that lost its login,
-- a call to a host nobody approved,
-- an AI model that is new, retired or about to be retired,
-- a `.env` copy, key, database or backup about to be committed,
-- an environment variable the code needs but `.env.example` does not mention, so the next deploy fails.
+The name: a golden tape is the reference recording that every later copy is compared with.
 
-## Start
+## Contents
+
+- [What it catches](#what-it-catches)
+- [One-minute demo](#one-minute-demo)
+- [Install](#install)
+- [Set up a repo](#set-up-a-repo)
+- [Daily use](#daily-use)
+- [GitHub Actions](#github-actions)
+- [The checks in detail](#the-checks-in-detail)
+- [When a route counts as protected](#when-a-route-counts-as-protected)
+- [Decisions: intents.md](#decisions-intentsmd)
+- [Settings: config.json](#settings-configjson)
+- [Liveness: is everything you depend on still there](#liveness-is-everything-you-depend-on-still-there)
+- [Command reference](#command-reference)
+- [Privacy and security](#privacy-and-security)
+- [Limits](#limits)
+- [Questions and problems](#questions-and-problems)
+- [How it works](#how-it-works)
+- [Development](#development)
+
+## What it catches
+
+| Change | Why it hurts later |
+|---|---|
+| a route without a login check, or a route that lost its check | data open to anyone who finds the address |
+| a call to a host nobody approved | data leaves to a new party, one more service that can go down |
+| a new AI model name | a typo or a retired model fails only when a user triggers it |
+| a `.env` copy, private key, database or backup in the repo | secrets in git history stay there |
+| an environment variable the code needs but `.env.example` does not list | the next deploy fails, or runs with a default |
+
+Everything else (new packages, public files, removed routes) is reported but does not block. The list is short
+on purpose: a guard that stops every commit gets switched off.
+
+Works offline, needs no account and no dependencies. A scan of a normal repo takes well under a second.
+
+## One-minute demo
+
+A small FastAPI shop. `golden-tape init` describes it:
+
+```
+shop @ -: what this app depends on
+
+AI models (1):
+  google/gemini-3.5-flash  used in 1 place(s): app/main.py:9
+
+Calls 1 external host(s) from code: openrouter.ai
+
+Environment: 1 variable name(s), 1 documented in .env.example
+
+Routes: 2: 1 behind a login decorator or dependency, 0 behind a router-wide check, 0 checked in the function, 0 public on purpose, 1 public and unexplained
+
+Packages: 2 (pypi 2)
+Public files: 0
+Sensitive files in the repo: none
+
+NEEDS A DECISION (1): add an intent if it is on purpose, fix it if not
+  routes          GET app:/products — no auth seen (app/main.py:13)
+```
+
+The product list is meant to be public, so that gets recorded once:
+
+```bash
+golden-tape intent . routes "GET app:/products" "public catalogue"
+```
+
+Then someone adds an export and leaves a copy of `.env` behind:
+
+```python
+@app.get("/orders/export")
+def export():
+    return httpx.get("https://files.acme-cdn.io/orders", params={"key": os.environ["CDN_KEY"]}).text
+```
+
+The commit is stopped:
+
+```
+golden-tape: shop: changes against baseline .golden-tape/facts.json
+  BLOCK env_names       added    CDN_KEY — used in code but not in .env.example: deploy will miss it  (app/main.py:25)
+  BLOCK hosts           added    files.acme-cdn.io — new external host the app depends on  (app/main.py:25)
+  BLOCK routes          added    GET app:/orders/export — new route without auth  (app/main.py:23)
+  BLOCK sensitive_files added    .env.backup — file that should not be in the repo
+  info  endpoints       added    files.acme-cdn.io/orders  (app/main.py:25)
+
+4 blocking, 1 info. If these are intended: golden-tape accept .
+```
+
+## Install
+
+Python 3.11 or newer.
 
 ```bash
 pipx install git+https://github.com/OoneBreath/golden-tape
-cd your-repo
-golden-tape init
-git add .golden-tape && git commit -m "Add golden-tape baseline"
 ```
 
-`init` writes the baseline, installs a pre-commit hook and prints what your app depends on, ending with
-**NEEDS A DECISION**: things that look risky today. Fix each one, or record that it is on purpose:
+With `uv`: `uv tool install git+https://github.com/OoneBreath/golden-tape`
+
+Without installing, from a checkout:
+
+```bash
+git clone https://github.com/OoneBreath/golden-tape
+golden-tape/bin/golden-tape explain path/to/your-repo
+```
+
+`explain` changes nothing in your repo, so it is a good first look.
+
+## Set up a repo
+
+```bash
+cd your-repo
+golden-tape init
+```
+
+This does three things:
+
+1. writes the baseline, `.golden-tape/facts.json`: the state everything is compared with from now on,
+2. installs a git pre-commit hook,
+3. prints the report, ending with **NEEDS A DECISION**: what looks risky *today*.
+
+Go through that list once. Fix what is wrong; record what is on purpose:
 
 ```bash
 golden-tape intent . routes "POST stripe_bp:/webhook" "Stripe signature checked in the function"
 ```
 
-From then on a risky change is stopped:
+Copy the value exactly as the report shows it. Then:
 
+```bash
+golden-tape accept .          # if you fixed something, take the fixed state as the baseline
+git add .golden-tape
+git commit -m "Add golden-tape baseline"
 ```
-BLOCK routes          added    GET app:/export — new route without auth  (app/routes.py:41)
-```
 
-Intended? `golden-tape accept .` makes the current state the new baseline. The change to
-`.golden-tape/facts.json` then shows up in code review, where someone else can see it too.
-Skip the hook once with `git commit --no-verify`; CI still checks.
+Each colleague installs the hook in their own clone with `golden-tape hook .` (git does not share hooks).
+CI checks everyone, with or without the hook.
 
-`init --local` keeps `.golden-tape/` out of git, for using it alone.
+Only for yourself, without adding files to the repo: `golden-tape init --local`.
+
+## Daily use
+
+Nothing, until a commit is stopped. Then there are three answers:
+
+| Situation | Do this |
+|---|---|
+| It is a mistake | fix it and commit again |
+| It is intended and needs a reason (a public route) | `golden-tape intent . routes "GET app:/x" "why"` |
+| It is intended and speaks for itself (a new model, a new host) | `golden-tape accept .` |
+
+`accept` rewrites `.golden-tape/facts.json`. Commit that file with your change: the reviewer then sees one clear
+line, `+ files.acme-cdn.io`, no matter how large the rest of the diff is. That is the point of keeping the
+baseline in git.
+
+In an emergency `git commit --no-verify` skips the hook. CI still checks.
+
+The check reads your working tree, including files that are not staged yet, but not files git ignores.
 
 ## GitHub Actions
+
+`.github/workflows/golden-tape.yml`:
 
 ```yaml
 name: golden-tape
@@ -65,29 +194,147 @@ jobs:
           command: ${{ github.event_name == 'schedule' && 'live' || 'check' }}
 ```
 
-On pull requests it compares the code with the committed baseline and marks each problem on its line.
-Once a day it checks that models and hosts are still alive; GitHub mails you when that run fails.
+- **On a pull request** it compares the code with the committed baseline. Each problem is marked on its line in
+  the diff, and the job fails.
+- **Once a day** it checks that models and hosts are still alive. By default GitHub mails the person who last
+  changed the schedule when that run fails.
 
-## Commands
+To pin the version, replace `@main` with a commit hash.
 
-| Command | What it does |
-|---|---|
-| `init [repo] [--local]` | baseline, pre-commit hook, first report |
-| `check <repo> [--ci]` | compare with the baseline; exit 1 = blocked, 2 = could not check |
-| `accept <repo>` | make the current state the baseline |
-| `explain <repo>` | describe the app in plain words and list what needs a decision |
-| `intent <repo> <category> <value> <reason>` | record that something is on purpose |
-| `live [repo ...]` | are the AI models and hosts still alive |
-| `scan <repo> [--rev REV] [-o FILE]` | all facts with `file:line`, as JSON |
-| `hook <repo>` | only install the pre-commit hook (never overwrites someone else's) |
+| Input | Default | Meaning |
+|---|---|---|
+| `command` | `check` | `check` or `live` |
+| `path` | `.` | directory of the repo to check |
 
-## Files in `.golden-tape/`
+Any other CI:
 
-- `facts.json`: the baseline. No timestamps or line numbers, so it changes only when a fact does.
-- `intents.md`: decisions, one per line: `- <value> — <reason>` under `## <category>`. A value may contain
-  `*`, e.g. `- * — whole app behind the proxy's password`. New routes then no longer block, so remove
-  that line if the proxy rule ever changes.
-- `config.json` (optional):
+```bash
+golden-tape check . --ci
+```
+
+`--ci` fails when there is no baseline instead of quietly creating one.
+
+## The checks in detail
+
+| Category | Read from | Blocks when |
+|---|---|---|
+| `routes` | Flask, FastAPI and Express code | a new route is open, or a protected route becomes open |
+| `hosts` | `http(s)://` addresses in code, templates and settings | a new external host appears |
+| `ai_models` | quoted names: `provider/model` as used by OpenRouter, bare `claude-…`, `gpt-…`, `gemini-…` | a new name appears |
+| `env_names` | `os.getenv`, `os.environ`, `process.env`, `import.meta.env`, Dart `fromEnvironment` | the name is missing from `.env.example`, or was removed from it |
+| `sensitive_files` | file names: `.env*` (not examples), keys, certificates, keystores, `*.db`, `*.sqlite`, `*.bak`, dumps | such a file appears and git does not ignore it |
+| `endpoints` | addresses in code, outside comments | never, info only |
+| `packages` | `requirements*.txt`, `pyproject.toml`, `package.json`, `pubspec.yaml` | never, info only |
+| `public_files` | files under `static/`, `public/`, `www/` | never, info only |
+
+Good to know:
+
+- Moving code is not a change. Line numbers are not part of the baseline.
+- Documentation (`.md`, `.rst`, `.txt`) is not read for hosts, models and variables: an example in a README is not
+  a dependency. A secret file is still a secret file, wherever it is.
+- `localhost`, private networks, `example.com` and names ending in `.example` or `.test` are never dependencies.
+- A commented-out line `# PORT=5071` in `.env.example` documents an optional variable.
+- Routes on a FastAPI `APIRouter` and in Express carry their file name (`GET app/users.py:/{id}`), because every
+  file calls its router `router` and one could hide another.
+
+## When a route counts as protected
+
+golden-tape reads Python with Python's own parser and Express with a small tokenizer, so comments, strings and
+multi-line code do not confuse it. It follows imports to see how a router is mounted in another file.
+
+**Flask**
+
+```python
+@bp.route("/a")
+@login_required                       # protected
+def a(): ...
+
+@login_required                       # OPEN: above the route decorator Flask never runs it
+@bp.route("/b")
+def b(): ...
+```
+
+```python
+@bp.before_request                    # protects every route of this blueprint in this file,
+def gate():                           # because it can turn the caller away
+    if not current_user.is_authenticated:
+        abort(401)
+```
+
+**FastAPI**
+
+```python
+CurrentUser = Annotated[User, Depends(get_current_user)]      # may live in another file
+
+@router.get("/a")
+def a(user: CurrentUser): ...                                 # protected
+
+@router.get("/b", dependencies=[Depends(require_role("admin"))])
+def b(): ...                                                  # protected
+
+@router.get("/c")
+def c(user=Depends(get_current_user(required=False))): ...    # OPEN: lets anonymous callers through
+
+app.include_router(admin.router, dependencies=[Depends(verify_token)])   # protects all of admin.router
+```
+
+**Express**
+
+```js
+router.get('/a', requireAuth, handler);            // protected
+router.get('/b', handler);                         // OPEN
+router.use(requireAuth);
+router.get('/c', handler);                         // protected: comes after router.use
+app.use('/admin', requireAuth, adminRouter);       // protects adminRouter in its own file
+```
+
+**All three:** a check that is the first statement of the function.
+
+```python
+def d():
+    if not is_admin():
+        return jsonify(error="no"), 401            # protected
+```
+
+**When in doubt, a route is open.** A false alarm costs you one recorded reason. A route wrongly called safe
+would cost you the point of the tool. So these stay open:
+
+- a check further down in the function, or one that covers only some cases (`if not user and not public:`),
+- a router that is protected in one place and mounted openly in another,
+- the same route defined twice, once without protection.
+
+A check is recognised by its name: `login_required`, `requireAuth`, `get_current_user`, `verify_token`,
+`passport.authenticate`, `isAdmin` and similar. Look-alikes such as `get_session` (a database),
+`loginLimiter` (a rate limit) or `optionalAuth` do not count.
+
+## Decisions: intents.md
+
+`.golden-tape/intents.md` is plain Markdown. Edit it by hand or with `golden-tape intent`:
+
+```markdown
+## routes
+- GET app:/products — public catalogue
+- POST stripe_bp:/webhook — Stripe signature checked in the function
+
+## env_names
+- FLASK_DEBUG — local development only
+```
+
+A change with a recorded reason no longer blocks and is shown as info, together with the reason. In time this
+file becomes the answer to "why is this open?".
+
+A value may contain `*`. For an internal tool that sits behind a password in the reverse proxy:
+
+```markdown
+## routes
+- * — whole app behind the proxy's basic auth
+```
+
+New routes then no longer block in this repo. Remove the line before you change the proxy.
+
+## Settings: config.json
+
+Optional: `.golden-tape/config.json`.
 
 ```json
 {
@@ -97,59 +344,35 @@ Once a day it checks that models and hosts are still alive; GitHub mails you whe
 }
 ```
 
-`gates_off` takes `ai_models`, `hosts`, `routes`, `sensitive_files`, `env_names`: still reported, never
-blocking. A typo in this file is an error, not a silently disabled check.
-
-## What it reads
-
-| Category | Source |
+| Key | Meaning |
 |---|---|
-| `ai_models` | string literals `provider/model` (OpenRouter style), bare `claude-…`, `gpt-…`, `gemini-…` |
-| `hosts`, `endpoints` | `http(s)://` URLs; endpoints are the ones in code, outside comments |
-| `env_names` | `os.getenv`, `os.environ`, `process.env`, `import.meta.env`, Dart `fromEnvironment`, `.env.example` |
-| `routes` | Flask, FastAPI and Express routes, and what protects each one |
-| `packages` | `requirements*.txt`, `pyproject.toml`, `package.json`, `pubspec.yaml` |
-| `public_files` | files under `static/`, `public/`, `www/` |
-| `sensitive_files` | `.env*` (not examples), keys, certificates, keystores, databases, backups, dumps |
+| `ignore_paths` | files not to read at all; `*` also matches `/`, so `docs/*` covers everything below |
+| `gates_off` | still reported, never blocking: `ai_models`, `hosts`, `routes`, `sensitive_files`, `env_names` |
+| `ignore_hosts` | hosts that `live` does not contact |
 
-### When a route counts as protected
+A misspelled key is an error, not a check that silently stopped working.
 
-| Framework | Recognised |
-|---|---|
-| Flask | a decorator below the route (`@login_required`), a blueprint `before_request` that can reject |
-| FastAPI | `Depends(...)` / `Security(...)` in parameters, `Annotated` types and their aliases (also from another file), `dependencies=[...]` on the route, router, app or `include_router` |
-| Express | middleware on the route, `router.use(...)` before it, `.route().all(...)`, middleware where the router is mounted, also in another file |
-| all | a check that is the first statement: `if not allowed():` followed by a 401/403 |
+## Liveness: is everything you depend on still there
 
-When in doubt a route is **open**. These do not count: a login decorator above the route decorator (Flask never
-runs it for the request), a check that lets anonymous callers through (`required=False`, `auto_error=False`,
-`optional`), a check further down in the function, a router that is protected in one place and mounted openly
-in another.
+Code can break without a commit: a model is retired, an API moves. `golden-tape live .` checks:
 
-**Secrets are never stored.** Only names of environment variables are kept, real `.env` files are never
-opened, and values in `.env.example` are dropped. A test enforces this.
+- **Hosts** your code calls must answer over HTTPS. Any status below 500 is alive (401 means someone is home).
+- **`provider/model`** names must be on OpenRouter's public list.
+- **`claude-…`** names are looked up in Anthropic's public model status table. *Deprecated* is already a problem,
+  with the retirement date, so you hear about it before it fails.
+- Other bare names (`gpt-…`, `gemini-…`) are listed as not checked.
 
-## Limits
+```
+PROBLEMS
+  [DEAD] host files.acme-cdn.io — [Errno -2] Name or service not known
+      used in shop app/main.py:25
 
-- It reads text, it does not run your code. A protected route can show up as open: record an intent.
-- A decorator is recognised by its name. golden-tape sees that a login check is there, not that it works.
-- Express routers mounted in a loop or built by a factory show up as open. So do FastAPI dependencies whose
-  own dependency does the login check, and ASGI middleware.
-- Django, Next.js, Fastify, NestJS and Rails routes are not read. The other checks (secrets, hosts, models,
-  environment variables) work for them too.
-- It complements security scanners and tests; it does not replace them.
+checked 2 alive, 1 dead at 2026-12-23T21:36:02Z
+```
 
-## Liveness
+If a list cannot be read, the result is *unknown*, never *dead*: an outage elsewhere is not your alarm.
 
-- `provider/model` must be on the public OpenRouter list.
-- `claude-…` is looked up in Anthropic's public model status table: retired, about to be retired (with the
-  date) and unknown names are problems. Other bare names are not checked.
-- Hosts must answer HTTPS; any status below 500 is alive. If a list can't be read, the result is
-  "unknown", never "dead".
-
-To watch several repos from one server, list them in `~/.golden-tape/config.json` and run
-`golden-tape live --alert` from cron. Mail goes out only when something breaks or recovers, with a reminder
-every 72 hours:
+**Several repos from one server.** Create `~/.golden-tape/config.json`:
 
 ```json
 {
@@ -159,14 +382,119 @@ every 72 hours:
 }
 ```
 
-That `.env` provides `MAIL_SERVER`, `MAIL_PORT`, `MAIL_USERNAME`, `MAIL_PASSWORD` and `ADMIN_EMAIL`.
+and a cron line:
 
-## Tests
+```
+15 7 * * * golden-tape live --alert >> ~/.golden-tape/cron.log 2>&1
+```
+
+Cron has a short `PATH`; use the full path that `which golden-tape` prints. Mail is sent only when something
+breaks or recovers, plus a reminder every 72 hours while a problem lasts. A repo in the list that no longer
+exists is a problem too. The `.env` named there provides `MAIL_SERVER`, `MAIL_PORT`, `MAIL_USERNAME`,
+`MAIL_PASSWORD`, `ADMIN_EMAIL` and optionally `MAIL_FROM`. Try it with `golden-tape live --test-alert`.
+
+## Command reference
+
+| Command | What it does |
+|---|---|
+| `init [repo] [--local]` | baseline, pre-commit hook, first report. Keeps an existing baseline |
+| `check <repo> [--ci] [--rev REV] [--baseline FILE]` | compare with the baseline |
+| `accept <repo>` | make the current state the baseline |
+| `explain <repo>` | describe the app in plain words, list what needs a decision. Changes nothing |
+| `intent <repo> <category> <value> <reason>` | record that something is on purpose |
+| `live [repo ...] [--alert] [--test-alert]` | are models and hosts still alive |
+| `scan <repo> [--rev REV] [-o FILE] [--summary]` | all facts with `file:line` as JSON |
+| `hook <repo>` | only install the pre-commit hook |
+
+| Exit code | `check` | `live` |
+|---|---|---|
+| 0 | nothing blocking | everything alive |
+| 1 | blocked | at least one problem |
+| 2 | could not check: no baseline with `--ci`, bad config, no such directory | no repos given, bad config |
+
+`scan --rev` reads any git revision without checking it out. Useful for "since when do we call this host?":
 
 ```bash
+golden-tape scan . --rev v1.4.0 -o then.json
+```
+
+## Privacy and security
+
+- **Values of secrets are never stored.** Only names of environment variables are kept. Real `.env` files are
+  never opened, and values in `.env.example` are dropped. A test enforces this.
+- Your code is read, never run or imported.
+- `init`, `check`, `accept`, `explain`, `intent` and `scan` make no network connections. `live` contacts the hosts
+  your code calls, OpenRouter's model list and Anthropic's model status page. There is no telemetry.
+- The baseline contains route addresses, host names and variable names. In a public repo those are public anyway;
+  otherwise treat it like your source code.
+
+## Limits
+
+- golden-tape sees *that* a login check is there, not whether it works, and not whether the user may see *this*
+  record. It does not replace tests, a review or a security audit.
+- It does not look for passwords or keys inside code. Use a secret scanner such as gitleaks for that.
+- Express routers mounted in a loop or built by a factory show up as open. So do FastAPI routes whose dependency
+  itself depends on the login check, and protection through ASGI middleware.
+- Routes of Django, Next.js, Fastify, NestJS, Rails and others are not read. The other checks (secret files,
+  hosts, models, environment variables) work there too.
+- Addresses and model names put together at run time are not seen.
+
+## Questions and problems
+
+**A protected route is reported as open.** Either the check has an unusual name or it sits somewhere golden-tape does
+not follow. Record it: `golden-tape intent . routes "<value>" "checked by our gateway"`. If the pattern is common,
+please open an issue with a short example.
+
+**I already have a pre-commit hook (husky, pre-commit, my own).** golden-tape does not touch it and tells you so. Add
+`golden-tape check .` to your hook. `core.hooksPath` and linked worktrees are respected.
+
+**Two branches both changed the baseline.** Merge the code first, then run `golden-tape accept .` and read what it
+lists before you commit.
+
+**The report shows "Could not read routes in …".** That Python file has a syntax error, or uses syntax newer than the
+Python that runs golden-tape. Install golden-tape with a newer Python.
+
+**How do I remove it?** Delete `.golden-tape/`, `.git/hooks/pre-commit` and the workflow file, then
+`pipx uninstall golden-tape`.
+
+## How it works
+
+```mermaid
+flowchart LR
+  code[Your repo] --> scan[scan: facts]
+  scan --> diff{compare}
+  base[facts.json<br>baseline] --> diff
+  intents[intents.md<br>decisions] --> diff
+  diff -->|nothing risky| ok[commit goes through]
+  diff -->|risky change| stop[BLOCK with file and line]
+  stop -->|fix| code
+  stop -->|intent or accept| base
+```
+
+| File | Role |
+|---|---|
+| `golden_tape/scan.py` | reads the files and collects facts |
+| `golden_tape/routes.py` | routes and their protection: Flask, FastAPI, Express |
+| `golden_tape/check.py` | compares with the baseline, decides what blocks |
+| `golden_tape/intents.py` | recorded decisions, the plain-words report |
+| `golden_tape/live.py` | liveness of models and hosts, mail alerts |
+| `golden_tape/config.py` | per-repo settings |
+| `action.yml` | the GitHub Action |
+
+## Development
+
+```bash
+git clone https://github.com/OoneBreath/golden-tape
+cd golden-tape
 python3 -m unittest -v
 ```
 
+No dependencies, also not for the tests. golden-tape guards its own repo, in CI too.
+
+Bug reports are most useful with a few lines of code and what you expected: open or protected. A route wrongly
+reported as **protected** is the most serious kind of bug here. Changes to `routes.py` need a test for both sides:
+the pattern that protects and its look-alike that does not.
+
 ## License
 
-MIT
+[MIT](LICENSE)

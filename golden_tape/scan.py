@@ -17,7 +17,7 @@ from pathlib import Path
 
 from . import config, routes
 
-SCANNER_VERSION = "0.4.0"
+SCANNER_VERSION = "0.4.1"
 MAX_FILE_BYTES = 1_000_000
 
 SKIP_DIRS = {".golden-tape", ".project-brain", ".claude", ".git", "node_modules", "venv", ".venv", "env", "__pycache__", "build", "dist",
@@ -46,7 +46,9 @@ RE_BARE_MODEL = re.compile(
 RE_URL = re.compile(r"""https?://([A-Za-z0-9.-]+\.[A-Za-z]{2,}|localhost|\d{1,3}(?:\.\d{1,3}){3})(:\d+)?([^\s'"`<>)\]\\{}]*)""")
 LOCAL_HOSTS = re.compile(r"^(localhost|127\.|0\.0\.0\.0|10\.|192\.168\.)")
 REFERENCE_HOSTS = {"www.w3.org", "w3.org", "schema.org", "json-schema.org", "xmlns.com",
-                   "purl.org", "ogp.me", "example.com", "www.example.com", "example.org"}
+                   "purl.org", "ogp.me"}
+# reserved for documentation and tests (RFC 2606), can never be a real dependency
+RE_RESERVED_HOST = re.compile(r"(^|\.)(example\.(com|net|org)|example|test|invalid|localhost)$")
 
 # --- env names -----------------------------------------------------------------------------
 RE_ENV = [
@@ -71,6 +73,7 @@ SENSITIVE_NAME = re.compile(
 PUBLIC_DIRS = {"static", "public", "www"}
 CODE_EXT = {".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".dart", ".go", ".rs", ".rb",
             ".php", ".kt", ".swift", ".vue", ".svelte"}
+DOC_EXT = (".md", ".rst", ".txt")
 COMMENT_START = ("#", "//", "*", "/*", "<!--", '"""', "'''")
 RE_TEST_PATH = re.compile(r"(^|/)(tests?|spec|__tests__|RunnerTests)(/|$)|(^|/)test_[^/]*$"
                           r"|_test\.[a-z]+$|\.(test|spec)\.[a-z]+$")
@@ -171,6 +174,8 @@ def _is_text(path: str) -> bool:
 
 
 def _scan_text(path: str, text: str, facts: Facts) -> None:
+    if path.lower().endswith(DOC_EXT):
+        return  # a link or an example in a README is not something the app depends on
     lines = text.splitlines()
     is_example_env = path.rsplit("/", 1)[-1].startswith(".env.") or path.endswith((".env.example", "env.example"))
     is_code = os.path.splitext(path)[1].lower() in CODE_EXT
@@ -186,7 +191,7 @@ def _scan_text(path: str, text: str, facts: Facts) -> None:
         for m in RE_URL.finditer(line):
             host = m.group(1).lower().rstrip(".")
             kind = ("local" if LOCAL_HOSTS.match(host) else
-                    "reference" if host in REFERENCE_HOSTS else "external")
+                    "reference" if host in REFERENCE_HOSTS or RE_RESERVED_HOST.search(host) else "external")
             facts.add("hosts", host, where, kind=kind)
             path_part = (m.group(3) or "").split("?")[0].rstrip("/.,;")
             # endpoints = URLs the code actually calls: code files, not comments, not docs

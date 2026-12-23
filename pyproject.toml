@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "golden-tape"
+version = "0.4.0"
+description = "Build guard: knows what your app depends on and stops commits that would silently break or expose it"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+golden-tape = "golden_tape.__main__:main"
+
+[tool.setuptools]
+packages = ["golden_tape"]

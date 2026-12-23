@@ -1,0 +1,23 @@
+name: golden-tape
+description: Stop changes that add an unprotected route, an unknown host or AI model, a secret file or an undocumented env name
+inputs:
+  command:
+    description: "check (compare with the committed baseline) or live (are models and hosts still alive)"
+    default: check
+  path:
+    description: Repository directory
+    default: "."
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GT_COMMAND: ${{ inputs.command }}
+        GT_PATH: ${{ inputs.path }}
+        GT_HOME: ${{ github.action_path }}
+      run: |
+        case "$GT_COMMAND" in
+          check) python3 "$GT_HOME/bin/golden-tape" check "$GT_PATH" --ci ;;
+          live)  python3 "$GT_HOME/bin/golden-tape" live "$GT_PATH" ;;
+          *) echo "::error::golden-tape: command must be check or live"; exit 2 ;;
+        esac

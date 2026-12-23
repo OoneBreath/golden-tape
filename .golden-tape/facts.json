@@ -1,0 +1,37 @@
+{
+  "golden_tape": "0.4.0",
+  "facts": {
+    "endpoints": [
+      {
+        "value": "openrouter.ai/api/v1/models",
+        "test_only": false
+      },
+      {
+        "value": "platform.claude.com/docs/en/about-claude/model-deprecations.md",
+        "test_only": false
+      }
+    ],
+    "env_names": [
+      {
+        "value": "GITHUB_ACTIONS",
+        "source": [
+          "code"
+        ]
+      }
+    ],
+    "hosts": [
+      {
+        "value": "github.com",
+        "kind": "external"
+      },
+      {
+        "value": "openrouter.ai",
+        "kind": "external"
+      },
+      {
+        "value": "platform.claude.com",
+        "kind": "external"
+      }
+    ]
+  }
+}

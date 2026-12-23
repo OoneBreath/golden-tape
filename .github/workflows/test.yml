@@ -1,0 +1,32 @@
+name: test
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m unittest -v
+      - name: installs as a package
+        run: |
+          pip install .
+          cd "$RUNNER_TEMP" && golden-tape scan "$GITHUB_WORKSPACE" --summary
+      - name: the action passes on this repo
+        uses: ./
+      - name: add an open route
+        run: printf '@app.get("/leak")\ndef leak():\n    return 1\n' > leak.py
+      - name: the action blocks it
+        id: blocked
+        continue-on-error: true
+        uses: ./
+      - run: test "${{ steps.blocked.outcome }}" = failure

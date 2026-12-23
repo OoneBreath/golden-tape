@@ -1,6 +1,7 @@
 # golden-tape
 
 [![test](https://github.com/OoneBreath/golden-tape/actions/workflows/test.yml/badge.svg)](https://github.com/OoneBreath/golden-tape/actions/workflows/test.yml)
+[![PyPI](https://img.shields.io/pypi/v/golden-tape)](https://pypi.org/project/golden-tape/)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 ![License MIT](https://img.shields.io/badge/license-MIT-green)
 ![No dependencies](https://img.shields.io/badge/dependencies-none-brightgreen)
@@ -108,10 +109,10 @@ golden-tape: shop: changes against baseline .golden-tape/facts.json
 Python 3.11 or newer.
 
 ```bash
-pipx install git+https://github.com/OoneBreath/golden-tape
+pipx install golden-tape
 ```
 
-With `uv`: `uv tool install git+https://github.com/OoneBreath/golden-tape`
+With `uv`: `uv tool install golden-tape`
 
 Without installing, from a checkout:
 

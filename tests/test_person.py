@@ -47,7 +47,7 @@ class Person(unittest.TestCase):
         (self.root / rel).write_text(text)
 
     def code(self):
-        return re.search(r"code: (\S+)", self.sent[-1]).group(1)
+        return re.search(r"with the agent: (\S+)", self.sent[-1]).group(1)
 
     def test_agent_cannot_accept_alone(self):
         self.write("app/new.py", OPEN)
@@ -150,7 +150,7 @@ class Person(unittest.TestCase):
         self.write("app/new.py", OPEN)
         code, out, err = run("ask", self.root, "x")
         self.assertEqual(code, 0, err)
-        secret = re.search(r"code: (\S+)", box.read_text()).group(1)
+        secret = re.search(r"with the agent: (\S+)", box.read_text()).group(1)
         self.assertNotIn(secret, out + err)
         self.assertEqual(json.loads(lv.CONFIG.read_text())["alert"], MAIL)     # other settings stay
         self.assertEqual(run("accept", self.root, "--code", secret)[0], 0)

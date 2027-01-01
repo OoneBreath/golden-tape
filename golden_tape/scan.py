@@ -17,7 +17,7 @@ from pathlib import Path
 
 from . import blood, config, routes
 
-SCANNER_VERSION = "0.7.1"
+SCANNER_VERSION = "0.7.2"
 MAX_FILE_BYTES = 1_000_000
 
 SKIP_DIRS = {".golden-tape", ".project-brain", ".claude", ".git", "node_modules", "venv", ".venv", "env", "__pycache__", "build", "dist",
@@ -140,6 +140,8 @@ class Facts:
         for k, v in attrs.items():
             if isinstance(v, (set, list)):
                 entry.setdefault(k, set()).update(v)
+                if k == "auth" and "(none)" in entry[k]:
+                    entry[k] = {"(none)"}          # the weakest protection is the truth
             elif k == "test_only":  # only-in-tests holds while every location is a test
                 entry[k] = entry.get(k, True) and v
             else:
@@ -303,7 +305,8 @@ def scan(root: str | Path, rev: str | None = None) -> dict:
     found, unparsed = routes.extract(code, conf["auth_names"])
     for r in found:
         for where in r["where"]:
-            facts.add("routes", r["value"], where, function=r["function"], auth=r["auth"])
+            facts.add("routes", r["value"], where, function=r["function"], auth=r["auth"],
+                      **{k: r[k] for k in ("shared_name",) if k in r})
     for path in unparsed:
         facts.add("unparsed_files", path)
 

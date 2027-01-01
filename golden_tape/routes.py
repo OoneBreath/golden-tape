@@ -597,12 +597,25 @@ def extract(texts: dict[str, str], auth_names: list[str] | tuple = ()) -> tuple[
         up = mounts.get(node, [])
         return bool(up) and all(g or protected(parent, seen | {node}) for parent, g in up)
 
+    # Every file may call its blueprint `bp`. Where several files then have the same address, each gets an entry of its
+    # own, named after the file: merged into one, a file that is open would hide that another one lost its login.
+    shared: dict[str, set[str]] = {}
+    for path, mod in mods.items():
+        for r in mod.routes:
+            if r.owner not in mod.per_file:
+                shared.setdefault(f"{r.method} {r.owner}:{r.url}", set()).add(path)
+    owners: dict[str, str] = {}
+
     merged: dict[str, dict] = {}
     for path, mod in [*mods.items(), *extra.items()]:
         for r in mod.routes:
             auth = r.auth or ([ROUTER] if protected((path, r.owner)) else [NONE])
             owner = path if r.owner in mod.per_file else r.owner
-            key = f"{r.method} {owner}:{r.url}"
+            name = key = f"{r.method} {owner}:{r.url}"
+            if len(shared.get(name, ())) > 1 and path in mods:
+                key = f"{r.method} {path}:{r.url}"
+                if owners.setdefault(key, owner) != owner:      # two blueprints in one file
+                    key = f"{r.method} {path}#{owner}:{r.url}"
             old = merged.get(key)
             if old:   # same key twice: the weakest protection is the truth
                 old["where"].append(f"{path}:{r.line}")
@@ -610,4 +623,6 @@ def extract(texts: dict[str, str], auth_names: list[str] | tuple = ()) -> tuple[
                     old["auth"], old["function"] = [NONE], r.function if auth[0] == NONE else old["function"]
                 continue
             merged[key] = {"value": key, "auth": auth, "function": r.function, "where": [f"{path}:{r.line}"]}
+            if key != name:
+                merged[key]["shared_name"] = name
     return list(merged.values()), sorted(failed)

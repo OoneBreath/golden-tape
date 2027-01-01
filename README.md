@@ -286,6 +286,9 @@ def gate():                           # because it can turn the caller away
         abort(401)
 ```
 
+If several files have the same address on a blueprint of the same name (`bp` in each of them), every one is listed under
+its file: `GET app/admin.py:/` instead of `GET bp:/`. So an open page never hides that another one lost its login.
+
 **FastAPI**
 
 ```python

@@ -183,6 +183,11 @@ priv fn two(req: http.Request) -> http.Response { http.Response.text(200, "x") }
         facts = _scan({"src/web.blood": self.HEAD % arm + rest})["facts"]["routes"]
         return {r["value"].partition(":")[2]: r["auth"] for r in facts}
 
+    def test_the_same_address_twice_is_as_weak_as_the_weakest(self):
+        twice = self.HEAD.replace("        // out.add", '        out.add(.Get, "/api/one", TWO)\n        // out.add')
+        facts = _scan({"src/web.blood": twice % "auth.require(req)?"})["facts"]["routes"]
+        self.assertEqual({r["value"]: r["auth"] for r in facts}["GET src/web.blood:/api/one"], ["(none)"])
+
     def test_tables_constants_and_comments(self):
         self.assertEqual(self._routes(".Reply(one(req))"), {"/api/one": ["(none)"], "/two": ["(none)"]})
 

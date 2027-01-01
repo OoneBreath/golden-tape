@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "golden-tape"
-version = "0.7.1"
+version = "0.7.2"
 description = "Guard for code written with AI agents: stops commits that silently expose the app, checks what a rewrite lost, lets only a person approve"
 readme = "README.md"
 license = "MIT"

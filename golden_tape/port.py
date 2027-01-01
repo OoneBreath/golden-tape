@@ -110,7 +110,10 @@ def _prefixes(texts: dict[str, str]) -> dict[str, set[str]]:
                 out.setdefault(tail, set()).add(m.group(2))
         for m in RE_USE.finditer(text):
             out.setdefault(m.group(2), set()).add(m.group(1))
-    for text in texts.values():
+    for path, text in texts.items():
+        own = [m.group(2) for m in RE_BLUEPRINT.finditer(text)]
+        if len(own) == 1:
+            out.setdefault(path, set(own))             # for a route named after its file
         for m in RE_BLUEPRINT.finditer(text):
             if m.group(1) not in out:                  # the prefix given when mounting wins
                 out[m.group(1)] = {m.group(2)}
@@ -136,6 +139,7 @@ def _routes(result: dict, texts: dict[str, str]) -> list[Route]:
     for r in result["facts"].get("routes", []):
         method, _, rest = r["value"].partition(" ")
         owner, path = ("", rest) if rest.startswith("/") else rest.partition(":")[::2]
+        owner = owner.partition("#")[0]
         found = prefixes.get(owner) or prefixes.get(Path(owner).stem if "/" in owner or "." in owner else "", set())
         prefix = next(iter(found)) if len(found) == 1 else ""     # mounted twice: say nothing about the start
         where = (r.get("locations") or [""])[0]

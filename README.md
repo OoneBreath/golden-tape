@@ -247,6 +247,7 @@ golden-tape check . --ci
 | `env_names` | `os.getenv`, `os.environ`, `process.env`, `import.meta.env`, Dart `fromEnvironment` | the name is missing from `.env.example`, or was removed from it |
 | `sensitive_files` | file names: `.env*` (not examples), keys, certificates, keystores, `*.db`, `*.sqlite`, `*.bak`, dumps | such a file appears and git does not ignore it |
 | `permissions` | `package.blood`, `workspace.blood` ([Blood](#blood)) | a package, dependency or grant may do more than before |
+| `locked_packages` | Blood's `package.lock` | the same version or commit has other content, or a package comes from another address |
 | `endpoints` | addresses in code, outside comments | never, info only |
 | `packages` | `requirements*.txt`, `pyproject.toml`, `package.json`, `pubspec.yaml` | never, info only |
 | `public_files` | files under `static/`, `public/`, `www/` | never, info only |
@@ -389,7 +390,7 @@ golden-tape port . . --rev main          # the same repo, before and after
 golden-tape port: still there: routes 2 of 4, env_names 1 of 2, hosts 1 of 1
   LOST  env_names  LOG_LEVEL — the new program never reads it; was in app/shop.py:5
   LOST  routes     POST /shop/refund — was in app/shop.py:16
-  LOOK  login      GET /shop/orders/export — the old one asked for a login; logins in Blood cannot be seen, check src/shop.blood:5
+  LOOK  login      GET /shop/orders/export — the old one asked for a login; golden-tape sees none here, check src/shop.blood:5
   LOOK  routes     GET /shop/health — the address is written in src/shop.blood:15, but golden-tape cannot tell that it is answered there
   NEW   hosts      stats.tracker-co.io — the old program never called it: src/shop.blood:13
   NEW   routes     GET /shop/debug — not in the old program, open to anyone: src/shop.blood:7
@@ -404,7 +405,10 @@ golden-tape port: still there: routes 2 of 4, env_names 1 of 2, hosts 1 of 1
 What is compared: addresses with their method, whether they ask for a login, environment variables, hosts and AI
 models. `/orders/<int:id>`, `/orders/:id` and `/orders/{id}` count as the same address, and the prefix a Flask blueprint or a
 FastAPI or Express router is mounted under is added. Settle a line by fixing it or with an intent in the new program.
-Exit code 1 while something is open, so it also works as a check in CI. `--all` shows the notes that need no answer.
+Exit code 1 while something is open, so it also works as a check in CI. `--all` shows the notes that need no answer, and every line where more than 15 are alike.
+Tests, examples, scripts, documentation and bundled copies of other projects are left out on both sides. A name
+that the new program reads through its own helper, or keeps in a data file, counts as still there; one that only
+appears in a comment does not.
 It works between all languages whose routes golden-tape reads, and within one: a big refactoring, a move from Flask to
 FastAPI.
 
@@ -538,7 +542,16 @@ It blocks when a package, a dependency or a transitive `Grant`
 
 and when a manifest cannot be read. Fewer capabilities, a newer tag and a dependency without capabilities are info.
 `.blood` files are also read for hosts, models, `Env.var("NAME")` and the addresses of `@http.get(…)` and
-`RouterBuilder.add`. Blood has no standard login check, so every address counts as open until you record an intent.
+route tables: `b.add(.Get, "/orders", …)` and the similar calls of web frameworks.
+
+**Swapped libraries.** `package.lock` says which exact content you build with. A commit is stopped when a library has
+other content under the same commit, when a tag that should never move points to another commit, or when the library
+comes from another address. A normal update to a new version passes.
+
+**Logins.** Blood has no standard login check, so golden-tape only accepts what it can be sure of: the first thing a
+handler does is a call such as `auth.require(req, …)` or `require_auth(…)`, and a refusal leaves the handler. Helpers
+are followed up to three calls deep. Your own names go into `auth_names`. Everything else counts as open until you
+record an intent: a login in a layer around the handlers, one further down in the function, a page that also serves guests.
 
 The manifests are read as text: Blood is not needed and nothing from the project is run. Blood is pre-alpha and its
 syntax still changes; this was checked with the manifests of 0.0.30. Not seen: what the C code does, and capabilities
@@ -695,8 +708,9 @@ golden-tape scan . --rev v1.4.0 -o then.json
 - Routes of Fastify, NestJS, Rails and others are not read. The other checks (secret files,
   hosts, models, environment variables) work there too.
 - Addresses and model names put together at run time are not seen.
-- `port` finds lost addresses, settings and hosts, not wrong results. In Blood it reads `@http.…` and `RouterBuilder.add`;
-  an address answered by hand-written code is a LOOK, and logins are not seen.
+- `port` finds lost addresses, settings and hosts, not wrong results. In Blood it reads `@http.…` and
+  route tables. An address answered by hand-written code (`match req.path`) is a LOOK, and only the plainest logins
+  are [recognised](#blood).
 
 ## How it compares to other tools
 
@@ -714,7 +728,8 @@ mistakes. The two go well together.
 
 ## Questions and problems
 
-**After updating to 0.6 a repo with Blood code is blocked.** Older versions did not read `.blood` files. Run
+**After updating to 0.6 or 0.7 a repo with Blood code is blocked.** Older versions did not read `.blood` files, and
+0.6 did not read route tables. Run
 `golden-tape explain .`, look at the permissions and addresses, then `golden-tape accept .` once. Other repos are not
 affected.
 
@@ -763,7 +778,7 @@ flowchart LR
 | `golden_tape/routes.py` | routes and their protection: Flask, FastAPI, Express |
 | `golden_tape/django.py` | the same for Django and Django REST framework |
 | `golden_tape/nextjs.py` | the same for Next.js |
-| `golden_tape/blood.py` | Blood manifests, addresses and settings |
+| `golden_tape/blood.py` | Blood manifests, lock files, addresses, logins and settings |
 | `golden_tape/port.py` | compares a rewrite with the original |
 | `golden_tape/person.py` | approval by a person: questions, codes, journal |
 | `golden_tape/check.py` | compares with the baseline, decides what blocks |

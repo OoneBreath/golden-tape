@@ -137,5 +137,78 @@ fn f() needs { std.sys.Env } {
         self.assertEqual([e["value"] for e in f["endpoints"]], ["api.pay-service.io/v1"])
 
 
+
+class Lock(unittest.TestCase):
+    OLD = {"url": "https://x.io/a.git", "path": "pkg/a", "ref": "refs/tags/v1", "commit": "c1", "hash": "blake3:1"}
+
+    def _lock(self, **change):
+        d = {**self.OLD, **change}
+        return {"package.lock": 'Lock { deps: [ LockedDep { name: "a" ' + " ".join(f'{k}: "{v}"' for k, v in d.items()) + " caps: [.Clock] } ] }\n"}
+
+    def test_same_version_other_content_blocks(self):
+        for change, says in (({"hash": "blake3:2"}, "same commit, other content"),
+                             ({"commit": "c2", "hash": "blake3:2"}, "the tag v1 now points to another commit"),
+                             ({"url": "https://y.io/a.git", "ref": "refs/tags/v2", "commit": "c2"}, "now comes from https://y.io/a.git")):
+            found = [c for c in _diff(self._lock(), self._lock(**change)) if c.category == "locked_packages"]
+            self.assertEqual([c.level for c in found], ["block"], change)
+            self.assertIn(says, str(vars(found[0])))
+
+    def test_normal_update_does_not_block(self):
+        self.assertEqual(_blocks(self._lock(), self._lock(ref="refs/tags/v2", commit="c2", hash="blake3:2")), {})
+        self.assertEqual(_blocks(self._lock(), self._lock()), {})
+
+    def test_damaged_lock_blocks(self):
+        self.assertTrue(_blocks(self._lock(), {"package.lock": "Lock { deps: [ LockedDep { name: "}))
+
+
+class Servers(unittest.TestCase):
+    HEAD = """const PREFIX: str = "/api"
+layer Web {
+    fn list(mut out: web.Table) {
+        out.add(.Get, "$PREFIX/one", "one")
+        out.add_with_plan(.Post, "/two", TWO, plan)
+        // out.add(.Get, "/commented", "no")
+    }
+    fn handle(name: str, req: http.Request) -> http.Outcome {
+        match name {
+            "one" => %s
+            TWO => .Reply(two(req))
+        }
+    }
+}
+priv fn two(req: http.Request) -> http.Response { http.Response.text(200, "x") }
+"""
+
+    def _routes(self, arm, rest=""):
+        facts = _scan({"src/web.blood": self.HEAD % arm + rest})["facts"]["routes"]
+        return {r["value"].partition(":")[2]: r["auth"] for r in facts}
+
+    def test_tables_constants_and_comments(self):
+        self.assertEqual(self._routes(".Reply(one(req))"), {"/api/one": ["(none)"], "/two": ["(none)"]})
+
+    def test_a_certain_login_is_seen(self):
+        fn = "priv fn one(req: http.Request) -> http.Response needs { auth.Auth } fails { E } {\n    %s\n    work()\n}\n"
+        for first in ('let who = auth.require(req, "read")?', 'let _ = try { auth.require(req, "read")? } catch { E { a } => return a.clone() }',
+                      'let .Ok(who) = try auth.require(req) else { return no() }',
+                      'let who = auth.authenticate(req) catch { e => fail E { a: no() } }'):
+            self.assertEqual(self._routes(".Reply(one(req))", fn % first)["/api/one"], ["(in function)"], first)
+        self.assertEqual(self._routes('match (try auth.require(req, "x")) { .Ok(_) => yes(), .Err(no) => no.clone() }')["/api/one"], ["(in function)"])
+
+    def test_when_in_doubt_it_is_open(self):
+        fn = "priv fn one(req: http.Request) -> http.Response {\n    %s\n    work()\n}\n"
+        for first in ('let who = try auth.require(req)', 'let who = auth.require(req) ?? guest()', 'erase_all()\n    auth.require(req)?',
+                      '// auth.require(req)?', 'if careful { auth.require(req)? }', 'log("auth.require(req)?")',
+                      'let who = auth.authenticate(req) catch { e => guest() }', 'let _ = try { auth.require(req)? } catch { _ => () }'):
+            self.assertEqual(self._routes(".Reply(one(req))", fn % first)["/api/one"], ["(none)"], first)
+        self.assertEqual(self._routes("match (try auth.authenticate(req)) { .Ok(u) => page(u), .Err(_) => page(guest) }")["/api/one"], ["(none)"])
+        twice = (fn % "auth.require(req)?") * 2
+        self.assertEqual(self._routes(".Reply(one(req))", twice)["/api/one"], ["(none)"])
+
+    def test_losing_the_login_blocks(self):
+        fn = "priv fn one(req: http.Request) -> http.Response fails { E } {\n    %swork()\n}\n"
+        a, b = ({"src/web.blood": self.HEAD % ".Reply(one(req))" + fn % g} for g in ("auth.require(req)?\n    ", ""))
+        self.assertTrue(_blocks(a, b))
+
+
 if __name__ == "__main__":
     unittest.main()

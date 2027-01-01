@@ -123,6 +123,7 @@ MEANING = {
     "sensitive_files": "A file that may hold secrets goes into the repository and stays in its history.",
     "env_names": "The app needs this setting, and the next deploy does not know about it.",
     "permissions": "This part of the program may do more on the computer it runs on than before.",
+    "locked_packages": "A library is not the one you had, although its version says it is.",
     "settings": "golden-tape will watch less than before.",
 }
 

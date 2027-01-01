@@ -274,34 +274,163 @@ def gained(old: dict | None, new: dict) -> str | None:
     return why
 
 
+# --- package.lock ----------------------------------------------------------------------------
+def lock(path: str, text: str, facts) -> None:
+    try:
+        for d in _items(parse_manifest(text, "Lock"), "deps"):
+            if not isinstance(d.get("name"), str):
+                raise Unreadable("deps")
+            facts.add("locked_packages", f"blood:{d['name']}" + (f" [{path}]" if "/" in path else ""), f"{path}:{d['#']}",
+                      **{k: d[k] for k in ("url", "path", "ref", "commit", "hash") if isinstance(d.get(k), str)})
+    except Unreadable as e:
+        facts.add("locked_packages", f"{path} (unreadable)", path, problem=str(e))
+
+
+def swapped(old: dict, new: dict) -> str | None:
+    """Content that changed under a name that promised it would not. A normal update gives None."""
+    if new.get("problem"):
+        return None if old.get("problem") else f"cannot read this lock file ({new['problem']})"
+    if old.get("url") and (old["url"], old.get("path")) != (new.get("url"), new.get("path")):
+        return f"now comes from {new.get('url')} {new.get('path', '')}".rstrip() + f" (was {old['url']} {old.get('path', '')}".rstrip() + ")"
+    if old.get("commit") and old["commit"] == new.get("commit"):
+        return "same commit, other content" if old.get("hash") != new.get("hash") else None
+    if (old.get("ref") or "").startswith("refs/tags/") and old["ref"] == new.get("ref"):
+        return f"the tag {old['ref'][10:]} now points to another commit"
+    return None
+
+
 # --- code ----------------------------------------------------------------------------------
 _CODE = re.compile(r'//[^\n]*|"""(?:.*?)"""|b?r(#*)"(?:.*?)"\1|"(?:\\.|[^"\\\n])*"', re.S)
 RE_SERVICE = re.compile(r"^\s*(?:pub\s+|priv\s+)?service\s+([\w.]+)", re.M)
 RE_API_ROUTE = re.compile(r'@http\.(get|post|put|patch|delete|head|options)\(\s*(?:path:\s*)?"([^"]*)"')
-RE_ADD_ROUTE = re.compile(r'\.(?:add|add_endpoint)\(\s*(?:http\.)?(?:Method)?\.(Get|Post|Put|Patch|Delete|Head|Options)\s*,\s*"([^"]*)"')
+# b.add(.Get, "/x", ID), b.add_stream(…), b.add_with_plan(…), and tables of other frameworks: out.add(.Get, "/x", "name")
+RE_ADD_ROUTE = re.compile(r'\.add\w*\(\s*(?:http\.)?(?:Method)?\.(Get|Post|Put|Patch|Delete|Head|Options)\s*,\s*"([^"]*)"'
+                          r'(?:\s*,\s*("[^"\n]*"|[\w.]+))?')
+RE_PREFIX = re.compile(r'\.(push_prefix|pop_prefix)\(\s*(?:"([^"]*)")?')
+RE_CONST = re.compile(r'^\s*(?:pub\s+|priv\s+)?const\s+(\w+)\s*(?::[^=\n]*)?=\s*"([^"$]*)"', re.M)
 RE_FN = re.compile(r"\bfn\s+([\w.]+)")
+# a helper that reads the environment: Config.env("X"), env_text("X"), configured("X")
+RE_ENV_HELPER = re.compile(r'\b(?:[\w.]*env(?:_\w+)?|env\.(?:get|var)|configured)\(\s*"([A-Z][A-Z0-9]*_[A-Z0-9_]+)"\s*[,)]')
 
 
 def _without_comments(text: str) -> str:
     return _CODE.sub(lambda m: " " * len(m.group()) if m.group().startswith("//") else m.group(), text)
 
 
-def code(path: str, text: str, facts) -> None:
-    if TEST_FILE.search(path):
-        return
-    text = _without_comments(text)
+def _close(text: str, at: int) -> int:
+    """Where the bracket that opens at `at` closes; brackets inside strings do not count."""
+    depth = 0
+    for m in re.compile(r'"(?:\\.|[^"\\\n])*"|[(){}\[\]]').finditer(text, at):
+        if m.group() in "({[":
+            depth += 1
+        elif m.group() in ")}]":
+            depth -= 1
+            if not depth:
+                return m.start()
+    return len(text)
 
-    def where(m) -> str:
-        return f"{path}:{text.count(chr(10), 0, m.start()) + 1}"
 
-    for m in RE_ENV.finditer(text):
-        if m.group(1).upper() not in OS_ENV:
-            facts.add("env_names", m.group(1), where(m), source={"code"})
-    # Blood has no one way to ask for a login, so every address is open until someone says otherwise
-    for m in RE_API_ROUTE.finditer(text):
-        owner = [s.group(1) for s in RE_SERVICE.finditer(text, 0, m.start())]
-        fn = RE_FN.search(text, m.end())
-        facts.add("routes", f"{m.group(1).upper()} {owner[-1] if owner else path}:{m.group(2)}", where(m),
-                  function=fn.group(1) if fn else "", auth=["(none)"])
-    for m in RE_ADD_ROUTE.finditer(text):
-        facts.add("routes", f"{m.group(1).upper()} {path}:{m.group(2)}", where(m), function="", auth=["(none)"])
+REFUSES = re.compile(r"refus|unauth|forbid|reject|den(?:y|ied)|\b40[13]\b", re.I)
+
+
+class Logins:
+    """Does a handler turn strangers away before it does anything else?
+
+    Only what is certain counts: the first thing the handler does is a call such as `auth.require(req, …)`, and its
+    failure leaves the handler (`?`, `match (try …)`, `else { return … }`). A login in a layer around the handlers, or
+    further down, is not followed: the address then counts as open.
+    """
+    GUARD = re.compile(r"(?:[\w.]*auth[\w.]*\.(?:require|authenticate)\w*|(?:[\w.]*\.)?require_(?:auth|login|user|session|admin|role|scope|any_scope)\w*)$", re.I)
+
+    def __init__(self, texts: dict[str, str], auth_names=()) -> None:
+        self.texts, self.names = texts, set(auth_names)
+        self.functions: dict[str, list[tuple[str, int]]] = {}
+        for path, text in texts.items():
+            for m in RE_FN.finditer(text):
+                self.functions.setdefault(m.group(1).rpartition(".")[2], []).append((path, m.end()))
+
+    def _guard(self, name: str) -> bool:
+        return bool(self.GUARD.match(name)) or name.rpartition(".")[2] in self.names
+
+    def _first(self, path: str, at: int, depth: int) -> bool:
+        """`at` is where the first statement starts."""
+        text = self.texts[path]
+        m = re.compile(r"\s*(?:\.Reply\(\s*)?(?:let\s+(?P<ok>\.Ok\([^)]*\)|[\w.]+(?:\s*:\s*[\w.<>]+)?)\s*=\s*)?(?P<match>match\s*)?\(?\s*"
+                       r"(?P<try>try\s*(?P<block>\{)?\s*)?(?P<name>[A-Za-z_][\w.]*)(?:<[\w., <>]*>)?\(").match(text, at)
+        if not m:
+            return False
+        end = _close(text, m.end() - 1) + 1
+        after = text[end:end + 400]
+        if self._guard(m.group("name")):
+            if m.group("block"):                          # try { guard(…)? } catch { … => return … }
+                close = _close(text, m.start("block"))
+                c = re.match(r"\}\s*catch\s*\{", text[close:])
+                return bool(c and after.startswith("?")
+                            and re.search(r"=>\s*(return|fail)\b", text[close:_close(text, close + c.end() - 1)]))
+            if m.group("try"):
+                if m.group("match"):                      # match (try guard(…)) { .Ok(u) => …, .Err(e) => … }
+                    if not re.match(r"\s*\)?\s*\{", after):
+                        return False
+                    no = re.search(r"\.Err\([^)]*\)\s*=>\s*(.*?)(?=,?\s*\.Ok\(|\n|$)", text[end:_close(text, text.find("{", end))], re.S)
+                    # `require` has failed for a reason; `authenticate` may fail and the page be shown to a guest
+                    return bool(no) and ("authenticate" not in m.group("name").lower() or bool(REFUSES.search(no.group(1))))
+                return (m.group("ok") or "").startswith(".Ok") and bool(re.match(r"\s*else\s*\{\s*(return|fail)\b", after))
+            if c := re.match(r"\s*catch\s*\{", after):    # guard(…) catch { e => fail … }
+                return bool(re.search(r"=>\s*(return|fail)\b", text[end:_close(text, end + c.end() - 1)]))
+            return after.startswith("?") and not re.match(r"\?\s*\?\?|\?\?", after)
+        if m.group("match") or m.group("ok") or m.group("try") or depth >= 3:
+            return False
+        return self.function(m.group("name"), path, depth + 1)
+
+    def function(self, name: str, near: str, depth: int = 0) -> bool:
+        found = self.functions.get(name.rpartition(".")[2], [])
+        found = [f for f in found if f[0] == near] or [f for f in found if f[0].rpartition("/")[0] == near.rpartition("/")[0]] or found
+        if len(found) != 1:
+            return False                                  # two with that name: no guessing
+        path, at = found[0]
+        text = self.texts[path]
+        at = text.find("(", at)
+        at = _close(text, at) if at >= 0 else len(text)
+        while (brace := text.find("{", at)) >= 0:         # past `needs { … }`, `fails { … }` to the body
+            if "\n}" in text[at:brace] or RE_FN.search(text, at, brace):
+                return False                              # a declaration without a body
+            if not re.search(r"\b(?:needs|fails|from|ensures)\s*$", text[at:brace]):
+                return self._first(path, brace + 1, depth)
+            at = _close(text, brace) + 1
+        return False
+
+    def route(self, path: str, ident: str) -> bool:
+        """The arm of `match` that answers the route with this id or name."""
+        arms = list(re.finditer(r'(?:^|[|,{\s])' + re.escape(ident) + r'\s*(?:\|[^=\n]*)?=>', self.texts[path], re.M))
+        return len(arms) == 1 and self._first(path, arms[0].end(), 0)
+
+
+def code(files: dict[str, str], facts, auth_names=()) -> None:
+    texts = {p: _without_comments(t) for p, t in files.items() if not TEST_FILE.search(p)}
+    logins = Logins(texts, auth_names)
+    for path, text in texts.items():
+        def where(m) -> str:
+            return f"{path}:{text.count(chr(10), 0, m.start()) + 1}"
+
+        for rx in (RE_ENV, RE_ENV_HELPER):
+            for m in rx.finditer(text):
+                if m.group(1).upper() not in OS_ENV:
+                    facts.add("env_names", m.group(1), where(m), source={"code"})
+        for m in RE_API_ROUTE.finditer(text):
+            owner = [s.group(1) for s in RE_SERVICE.finditer(text, 0, m.start())]
+            fn = RE_FN.search(text, m.end())
+            facts.add("routes", f"{m.group(1).upper()} {owner[-1] if owner else path}:{m.group(2)}", where(m),
+                      function=fn.group(1) if fn else "", auth=["(none)"])
+        consts = dict(RE_CONST.findall(text))
+        prefix: list[str] = []
+        for m in sorted([*RE_ADD_ROUTE.finditer(text), *RE_PREFIX.finditer(text)], key=lambda m: m.start()):
+            if m.re is RE_PREFIX:
+                if m.group(1) == "push_prefix":
+                    prefix.append(m.group(2) or "")
+                elif prefix:
+                    prefix.pop()
+                continue
+            url = re.sub(r"\$\{?(\w+)\}?", lambda v: consts.get(v.group(1), v.group()), m.group(2))
+            safe = bool(m.group(3)) and logins.route(path, m.group(3))
+            facts.add("routes", f"{m.group(1).upper()} {path}:{''.join(prefix)}{url}", where(m),
+                      function="", auth=["(in function)" if safe else "(none)"])

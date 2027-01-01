@@ -17,7 +17,7 @@ from pathlib import Path
 
 from . import blood, config, routes
 
-SCANNER_VERSION = "0.6.0"
+SCANNER_VERSION = "0.7.0"
 MAX_FILE_BYTES = 1_000_000
 
 SKIP_DIRS = {".golden-tape", ".project-brain", ".claude", ".git", "node_modules", "venv", ".venv", "env", "__pycache__", "build", "dist",
@@ -268,6 +268,7 @@ def scan(root: str | Path, rev: str | None = None) -> dict:
     facts = Facts()
     code: dict[str, str] = {}
     grants: dict[str, str] = {}
+    blood_code: dict[str, str] = {}
     conf = config.load(root)
     ignore = conf["ignore_paths"]
     files = [f for f in src.files() if not any(fnmatchcase(f, g) for g in ignore)]
@@ -278,6 +279,11 @@ def scan(root: str | Path, rev: str | None = None) -> dict:
         if any(p in PUBLIC_DIRS for p in parts[:-1]):
             top = next(p for p in parts[:-1] if p in PUBLIC_DIRS)
             facts.add("public_files", path, dir=top)
+        if parts[-1] == "package.lock":                   # only the library list: its addresses are not calls
+            text = (src.read(path) or b"").decode("utf-8", errors="replace")
+            if "/".join([*parts[:-1], "package.blood"]) in files or text.lstrip().startswith("Lock"):
+                blood.lock(path, text, facts)
+            continue
         if _is_env_file(path) or not _is_text(path):
             continue  # real .env files are never opened
         data = src.read(path)
@@ -291,8 +297,9 @@ def scan(root: str | Path, rev: str | None = None) -> dict:
         if path.rsplit("/", 1)[-1] in ("package.blood", "workspace.blood"):
             grants[path] = text
         elif path.endswith(".blood"):
-            blood.code(path, text, facts)
+            blood_code[path] = text
     blood.manifests(grants, facts)
+    blood.code(blood_code, facts, conf["auth_names"])
     found, unparsed = routes.extract(code, conf["auth_names"])
     for r in found:
         for where in r["where"]:

@@ -19,7 +19,7 @@ INTENTS = Path(".golden-tape") / "intents.md"
 RE_SECTION = re.compile(r"^##\s+([a-z_]+)\s*$")
 RE_ITEM = re.compile(r"^\s*[-*]\s+(.+?)\s+(?:—|--)\s+(.+?)\s*$")
 CATEGORIES = ("ai_models", "hosts", "endpoints", "env_names", "routes", "packages",
-              "public_files", "sensitive_files", "permissions")
+              "public_files", "sensitive_files", "permissions", "locked_packages")
 
 
 def intents_path(repo: str | Path) -> Path:

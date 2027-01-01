@@ -235,9 +235,16 @@ def _offer_person(repo: Path) -> None:
 def cmd_port(a):
     found, summary = port.compare(a.old, a.new, a.rev)
     print(f"golden-tape port: still there: {', '.join(summary)}")
+    seen: dict = {}
     for f in found:
         if f.problem or a.all:
-            print(f.line())
+            group = (f.level, f.category)
+            seen[group] = seen.get(group, 0) + 1
+            if seen[group] <= port.SHOWN or a.all:
+                print(f.line())
+    for (level, cat), many in seen.items():
+        if many > port.SHOWN and not a.all:
+            print(f"  ... and {many - port.SHOWN} more {level.upper()} {cat}, see them with --all")
     n = sum(f.problem for f in found)
     rest = len(found) - n
     if n:

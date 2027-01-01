@@ -65,7 +65,7 @@ class Port(unittest.TestCase):
             ("lost", "routes", "POST /shop/refund"),
             ("lost", "env_names", "LOG_LEVEL"),
             ("look", "routes", "GET /shop/health"),          # answered by hand, not by @http
-            ("look", "login", "GET /shop/orders/export"),    # logins in Blood cannot be seen
+            ("look", "login", "GET /shop/orders/export"),    # no login that we could be sure of
             ("new", "routes", "GET /shop/debug"),
             ("new", "hosts", "stats.tracker-co.io"),
         })
@@ -105,6 +105,18 @@ class Port(unittest.TestCase):
     def test_parameters_look_the_same(self):
         for p in ("/u/<int:id>", "/u/:id", "/u/{id}", "/u/[id]", "/u/(?P<id>\\d+)/", "^u/<id>$"):
             self.assertEqual(port._plain(p), "/u/{}", p)
+
+
+    def test_named_elsewhere_is_not_lost_but_a_comment_is_no_proof(self):
+        old = {"app.py": 'import os, requests\nA = os.environ["APP_ONE"]\nB = os.environ["APP_TWO"]\nrequests.get("https://api.pay-service.io/v1")\n',
+               "examples/x.py": 'import os\nC = os.environ["ONLY_EXAMPLE"]\n'}
+        new = {"src/main.blood": 'fn a() { let x = settings_read("APP_ONE") }\n// APP_TWO is not supported yet\n',
+               "data/hosts.json": '{"pay": "https://api.pay-service.io/v1"}\n'}
+        got = {(f.category, f.value): f.level for f in port.compare(str(_repo(old)), str(_repo(new)))[0]}
+        self.assertEqual(got.get(("env_names", "APP_ONE")), "info")
+        self.assertEqual(got.get(("env_names", "APP_TWO")), "lost")
+        self.assertNotIn(("env_names", "ONLY_EXAMPLE"), got)
+        self.assertNotEqual(got.get(("hosts", "api.pay-service.io")), "lost")
 
 
 if __name__ == "__main__":

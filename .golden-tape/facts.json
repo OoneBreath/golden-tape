@@ -1,5 +1,5 @@
 {
-  "golden_tape": "0.5.0",
+  "golden_tape": "0.6.0",
   "facts": {
     "endpoints": [
       {
@@ -37,6 +37,16 @@
       {
         "value": "platform.claude.com",
         "kind": "external"
+      }
+    ],
+    "permissions": [
+      {
+        "value": "grants",
+        "caps": [
+          "Env",
+          "Fs",
+          "Stdio"
+        ]
       }
     ]
   }

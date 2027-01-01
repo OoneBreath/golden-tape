@@ -180,15 +180,20 @@ def _scan_text(path: str, text: str, facts: Facts) -> None:
     is_example_env = path.rsplit("/", 1)[-1].startswith(".env.") or path.endswith((".env.example", "env.example"))
     is_code = os.path.splitext(path)[1].lower() in CODE_EXT
     is_test = bool(RE_TEST_PATH.search(path))
+    # most files have nothing to find: ask once per file, and go line by line only for what is there
+    slash, bare, url = (rx if rx.search(text) else None for rx in (RE_SLASH_MODEL, RE_BARE_MODEL, RE_URL))
+    env = [rx for rx in RE_ENV if rx.search(text)]
+    if not (slash or bare or url or env or is_example_env):
+        return
     for n, line in enumerate(lines, 1):
         where = f"{path}:{n}"
-        for m in RE_SLASH_MODEL.finditer(line):
+        for m in slash.finditer(line) if slash else ():
             provider, name = m.group(2), m.group(3)
             if provider in AI_PROVIDERS:
                 facts.add("ai_models", f"{provider}/{name}", where, provider=provider)
-        for m in RE_BARE_MODEL.finditer(line):
+        for m in bare.finditer(line) if bare else ():
             facts.add("ai_models", m.group(2), where, provider="(bare)")
-        for m in RE_URL.finditer(line):
+        for m in url.finditer(line) if url else ():
             host = m.group(1).lower().rstrip(".")
             kind = ("local" if LOCAL_HOSTS.match(host) else
                     "reference" if host in REFERENCE_HOSTS or RE_RESERVED_HOST.search(host) else "external")
@@ -197,7 +202,7 @@ def _scan_text(path: str, text: str, facts: Facts) -> None:
             # endpoints = URLs the code actually calls: code files, not comments, not docs
             if kind == "external" and is_code and not line.lstrip().startswith(COMMENT_START):
                 facts.add("endpoints", f"{host}{path_part}", where, test_only=is_test)
-        for rx in RE_ENV:
+        for rx in env:
             for m in rx.finditer(line):
                 facts.add("env_names", m.group(1), where, source={"code"})
         if is_example_env:

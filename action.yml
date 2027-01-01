@@ -17,7 +17,16 @@ runs:
         GT_HOME: ${{ github.action_path }}
       run: |
         case "$GT_COMMAND" in
-          check) python3 "$GT_HOME/bin/golden-tape" check "$GT_PATH" --ci ;;
+          check)
+            base=""
+            if [ -n "$GITHUB_BASE_REF" ]; then
+              if git -C "$GT_PATH" fetch --quiet --depth=1 origin "$GITHUB_BASE_REF"; then
+                base=$(git -C "$GT_PATH" rev-parse FETCH_HEAD)
+              elif grep -qs '"approval"' "$GT_PATH/.golden-tape/config.json"; then
+                echo "::error::golden-tape: cannot read the target branch, so nobody knows what a person approved"; exit 2
+              fi
+            fi
+            python3 "$GT_HOME/bin/golden-tape" check "$GT_PATH" --ci ${base:+--base "$base"} ;;
           live)  python3 "$GT_HOME/bin/golden-tape" live "$GT_PATH" ;;
           *) echo "::error::golden-tape: command must be check or live"; exit 2 ;;
         esac

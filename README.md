@@ -29,6 +29,8 @@ The name: a golden tape is the reference recording that every later copy is comp
 - [The checks in detail](#the-checks-in-detail)
 - [When a route counts as protected](#when-a-route-counts-as-protected)
 - [Blood](#blood)
+- [Rewriting a program: port](#rewriting-a-program-port)
+- [Only a person may accept](#only-a-person-may-accept)
 - [Decisions: intents.md](#decisions-intentsmd)
 - [Settings: config.json](#settings-configjson)
 - [Liveness: is everything you depend on still there](#liveness-is-everything-you-depend-on-still-there)
@@ -381,6 +383,65 @@ The manifests are read as text: Blood is not needed and nothing from the project
 syntax still changes; this was checked with the manifests of 0.0.30. Not seen: what the C code does, and capabilities
 used through `std.Unsafe`.
 
+## Rewriting a program: port
+
+An agent rewrites your app in another language. It compiles and the new tests pass. Is it still the same app?
+
+```bash
+golden-tape port ../shop-flask ../shop-blood
+golden-tape port . . --rev main          # the same repo, before and after
+```
+
+```
+golden-tape port: still there: routes 2 of 4, env_names 1 of 2, hosts 1 of 1
+  LOST  env_names  LOG_LEVEL — the new program never reads it; was in app/shop.py:5
+  LOST  routes     POST /shop/refund — was in app/shop.py:16
+  LOOK  login      GET /shop/orders/export — the old one asked for a login; logins in Blood cannot be seen, check src/shop.blood:5
+  LOOK  routes     GET /shop/health — the address is written in src/shop.blood:15, but golden-tape cannot tell that it is answered there
+  NEW   hosts      stats.tracker-co.io — the old program never called it: src/shop.blood:13
+  NEW   routes     GET /shop/debug — not in the old program, open to anyone: src/shop.blood:7
+```
+
+`/orders/<int:id>`, `/orders/:id` and `/orders/{id}` count as the same address, and the prefix a Flask blueprint or a
+FastAPI or Express router is mounted under is added. Settle a line by fixing it or with an intent in the new program.
+Exit code 1 while something is open. It works between all languages whose routes golden-tape reads.
+
+It compares what the programs expose and need. **It does not show that they compute the same results**; that takes
+tests that run against both.
+
+## Only a person may accept
+
+A coding agent that is stopped can run `golden-tape accept` itself and carry on. If you do not want that, commit this
+in `.golden-tape/config.json`:
+
+```json
+{"approval": "person"}
+```
+
+- `accept` takes blocking changes only after a typed *yes* in a terminal.
+- The agent can ask: `golden-tape ask . "the export needs it"`. You get a mail that says in plain words what would be
+  allowed, with a code. Pass the code on to say yes; do nothing to say no. It works once, for exactly those changes, for
+  24 hours. Mail uses the `alert` settings described under [Liveness](#liveness-is-everything-you-depend-on-still-there).
+- Every yes is a line in `.golden-tape/approvals.md`: when, what, why and how.
+- `check` compares with the committed baseline, intents and settings. Editing those files, or switching the setting
+  off, is itself a question for a person.
+- What does not block needs nobody.
+
+**This alone does not stop an agent that wants to cheat.** It works in your account, so it can forge a line in the
+journal or use `--no-verify`. Deciding somewhere it cannot reach takes GitHub:
+
+1. Let the agent work under its own GitHub account, without admin rights. GitHub does not let authors approve their own
+   pull requests, so that leaves the yes to you.
+2. Add `.github/CODEOWNERS`:
+   ```
+   /.golden-tape/ @your-login
+   /.github/      @your-login
+   ```
+3. Protect the main branch: require a pull request, a review from code owners, dismissal of old approvals after a new
+   push, and the golden-tape check.
+
+On a pull request the action compares with the target branch, not with the files the pull request brings along.
+
 ## Decisions: intents.md
 
 `.golden-tape/intents.md` is plain Markdown. Edit it by hand or with `golden-tape intent`:
@@ -474,8 +535,10 @@ exists is a problem too. The `.env` named there provides `MAIL_SERVER`, `MAIL_PO
 | Command | What it does |
 |---|---|
 | `init [repo] [--local]` | baseline, pre-commit hook, first report. Keeps an existing baseline |
-| `check <repo> [--ci] [--rev REV] [--baseline FILE]` | compare with the baseline |
-| `accept <repo>` | make the current state the baseline |
+| `check <repo> [--ci] [--base REV] [--rev REV] [--baseline FILE]` | compare with the baseline |
+| `accept <repo> [--code CODE]` | make the current state the baseline |
+| `ask <repo> <reason>` | mail the open questions to a person ([approval](#only-a-person-may-accept)) |
+| `port <old> <new> [--rev REV] [--all]` | what a rewrite lost and what it added |
 | `explain <repo>` | describe the app in plain words, list what needs a decision. Changes nothing |
 | `intent <repo> <category> <value> <reason>` | record that something is on purpose |
 | `live [repo ...] [--alert] [--test-alert]` | are models and hosts still alive |
@@ -499,7 +562,7 @@ golden-tape scan . --rev v1.4.0 -o then.json
 - **Values of secrets are never stored.** Only names of environment variables are kept. Real `.env` files are
   never opened, and values in `.env.example` are dropped. A test enforces this.
 - Your code is read, never run or imported.
-- `init`, `check`, `accept`, `explain`, `intent` and `scan` make no network connections. `live` contacts the hosts
+- `init`, `check`, `accept`, `explain`, `intent`, `port` and `scan` make no network connections. `ask` sends one mail through your own server. `live` contacts the hosts
   your code calls, OpenRouter's model list and Anthropic's model status page. There is no telemetry.
 - The baseline contains route addresses, host names and variable names. In a public repo those are public anyway;
   otherwise treat it like your source code.
@@ -516,6 +579,9 @@ golden-tape scan . --rev v1.4.0 -o then.json
 - Routes of Fastify, NestJS, Rails and others are not read. The other checks (secret files,
   hosts, models, environment variables) work there too.
 - Addresses and model names put together at run time are not seen.
+
+- `port` finds lost addresses, settings and hosts, not wrong results. In Blood it reads `@http.…` and `RouterBuilder.add`;
+  an address answered by hand-written code is a LOOK, and logins are not seen.
 
 ## Questions and problems
 

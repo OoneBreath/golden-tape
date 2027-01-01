@@ -47,8 +47,10 @@ class Flask(unittest.TestCase):
     def test_same_key_twice_is_as_weak_as_the_weakest(self):
         a = "@bp.route('/x')\n@login_required\ndef x(): pass\n"
         b = "@bp.route('/x')\ndef x(): pass\n"
-        self.assertEqual(auth({"a.py": a, "b.py": b}), {"GET bp:/x": OPEN})
-        self.assertEqual(auth({"a.py": b, "b.py": a}), {"GET bp:/x": OPEN})
+        self.assertEqual(auth({"a.py": a + b}), {"GET bp:/x": OPEN})
+        self.assertEqual(auth({"a.py": b + a}), {"GET bp:/x": OPEN})
+        # in two files it is two blueprints: see test_same_name.py
+        self.assertEqual(auth({"a.py": a, "b.py": b}), {"GET a.py:/x": ["@login_required"], "GET b.py:/x": OPEN})
 
     def test_mock_patch_is_not_a_route(self):
         self.assertEqual(auth({"t.py": "@mock.patch('a.b')\ndef t(m): pass\n"}), {})

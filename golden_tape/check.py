@@ -13,6 +13,7 @@ Everything else is reported as info. Line numbers are ignored: moving code is no
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -44,7 +45,7 @@ def _index(result: dict) -> dict[str, dict[str, dict]]:
 
 
 def _attrs(entry: dict) -> dict:
-    return {k: v for k, v in entry.items() if k not in ("value", "locations")}
+    return {k: v for k, v in entry.items() if k not in ("value", "locations", "shared_name")}
 
 
 def _block_on_added(cat: str, e: dict, cur: dict) -> str | None:
@@ -65,13 +66,41 @@ def _block_on_added(cat: str, e: dict, cur: dict) -> str | None:
     return None
 
 
+def _align(oa: dict, nb: dict) -> tuple[dict, dict[str, str]]:
+    """Old routes under the names the new scan gives them, plus why an open one cannot be matched.
+
+    A route carries its file in its name only while another file has the same one (`shared_name`), so names change when
+    such a file comes or goes, and when a baseline was written before 0.7.2."""
+    oa, doubt = dict(oa), {}
+    split: dict[str, list[str]] = {}
+    for v, e in nb.items():
+        if e.get("shared_name") in oa and v not in oa:
+            split.setdefault(e["shared_name"], []).append(v)
+        elif v not in oa:                              # the other files are gone: it has its short name back
+            for o, was in list(oa.items()):
+                if was.get("shared_name") == v and o not in nb and any(
+                        re.split(r"[:#]", o.partition(" ")[2])[0] == w.rpartition(":")[0] for w in e.get("locations", [])):
+                    oa[v] = oa.pop(o)
+                    break
+    for name, values in split.items():
+        was = oa.pop(name)
+        same = [v for v in values if nb[v].get("auth") == NO_AUTH and nb[v].get("function") == was.get("function")]
+        for v in values:
+            if was.get("auth") == NO_AUTH and nb[v].get("auth") == NO_AUTH and same != [v]:
+                doubt[v] = f"open, and {name} is in several files: the baseline does not show that this one was open"
+            else:                                      # it had a login, so every file had one
+                oa[v] = was
+    return oa, doubt
+
+
 def diff(old: dict, new: dict) -> list[Change]:
     a, b = _index(old), _index(new)
+    a["routes"], doubt = _align(a.get("routes", {}), b.get("routes", {}))
     changes: list[Change] = []
     for cat in sorted(set(a) | set(b)):
         oa, nb = a.get(cat, {}), b.get(cat, {})
         for v in sorted(set(nb) - set(oa)):
-            reason = _block_on_added(cat, nb[v], nb)
+            reason = cat == "routes" and doubt.get(v) or _block_on_added(cat, nb[v], nb)
             changes.append(Change("block" if reason else "info", cat, "added", v, reason or "",
                                   nb[v].get("locations", [])))
         for v in sorted(set(oa) - set(nb)):

@@ -55,6 +55,13 @@ def find(intents: dict[tuple[str, str], str], category: str, value: str) -> str 
     return None
 
 
+def for_route(intents: dict[tuple[str, str], str], route: dict, routes: list[dict]) -> str | None:
+    """An intent for `GET bp:/` from before that name was in several files still counts, unless two of them are open."""
+    short = route.get("shared_name")
+    alone = short and sum(r.get("shared_name") == short and r.get("auth") == ["(none)"] for r in routes) == 1
+    return find(intents, "routes", route["value"]) or (find(intents, "routes", short) if alone else None)
+
+
 def add(repo: str | Path, category: str, value: str, reason: str) -> Path:
     if category not in CATEGORIES:
         raise ValueError(f"unknown category {category!r}; one of: {', '.join(CATEGORIES)}")
@@ -96,7 +103,7 @@ def needs_decision(result: dict, intents: dict[tuple[str, str], str]) -> list[tu
     f = result["facts"]
     out = []
     for r in f.get("routes", []):
-        if r.get("auth") == ["(none)"] and not find(intents, "routes", r["value"]):
+        if r.get("auth") == ["(none)"] and not for_route(intents, r, f["routes"]):
             out.append(("routes", r["value"], f"no auth seen ({r['locations'][0]})"))
     for s in f.get("sensitive_files", []):
         if not find(intents, "sensitive_files", s["value"]):
@@ -146,7 +153,7 @@ def explain(result: dict, intents: dict[tuple[str, str], str]) -> str:
                 by["body"] += 1
             elif r["auth"] != ["(none)"]:
                 by["decorator"] += 1
-            elif find(intents, "routes", r["value"]):
+            elif for_route(intents, r, routes):
                 by["public-intended"] += 1
             else:
                 by["public-unexplained"] += 1
@@ -154,7 +161,7 @@ def explain(result: dict, intents: dict[tuple[str, str], str]) -> str:
                  f"router-wide or app-wide check, {by['body']} checked in the function, {by['public-intended']} public on purpose, "
                  f"{by['public-unexplained']} public and unexplained")
         for (cat, pattern), reason in intents.items():
-            n = sum(r["auth"] == ["(none)"] and find({(cat, pattern): reason}, "routes", r["value"]) is not None
+            n = sum(r["auth"] == ["(none)"] and for_route({(cat, pattern): reason}, r, routes) is not None
                     for r in routes)
             if n:
                 L.append(f"  on purpose: {pattern}{f' ({n} routes)' if '*' in pattern else ''} — {reason}")

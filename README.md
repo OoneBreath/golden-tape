@@ -6,15 +6,26 @@
 ![License MIT](https://img.shields.io/badge/license-MIT-green)
 ![No dependencies](https://img.shields.io/badge/dependencies-none-brightgreen)
 
-**A build guard for web apps.** It writes down what your app depends on and what it exposes, and stops a
-commit or a pull request that would change that without anyone noticing.
+**A guard for apps that people and coding agents change together.** It writes down what your app exposes and depends
+on, and stops a change that would alter that without anyone noticing.
 
-Someone (you, a colleague or a coding agent) adds a route and forgets the login check. Everything works, the
-tests are green, the review is 600 lines long. golden-tape says:
+Someone (you, a colleague or an agent) adds a route and forgets the login check. Everything works, the tests are
+green, the review is 600 lines long. golden-tape says:
 
 ```
 BLOCK routes          added    GET app:/orders/export — new route without auth  (app/main.py:23)
 ```
+
+It does three things:
+
+| | Question it answers | Command |
+|---|---|---|
+| **Guard** | Does this commit open a door, call someone new or need a setting nobody knows about? | [`init`](#set-up-a-repo), then nothing |
+| **Port** | An agent rewrote the program in another language. What got lost, and what does it do that the old one did not? | [`port`](#rewriting-a-program-port) |
+| **Approval** | Who said yes to that? A person, or the agent that was stopped? | [`"approval": "person"`](#only-a-person-may-accept) |
+
+It reads Flask, FastAPI, Django, Express, Next.js and [Blood](#blood). Python standard library only, no account, no
+telemetry, and your code is never run.
 
 The name: a golden tape is the reference recording that every later copy is compared with.
 
@@ -28,15 +39,17 @@ The name: a golden tape is the reference recording that every later copy is comp
 - [GitHub Actions](#github-actions)
 - [The checks in detail](#the-checks-in-detail)
 - [When a route counts as protected](#when-a-route-counts-as-protected)
-- [Blood](#blood)
 - [Rewriting a program: port](#rewriting-a-program-port)
 - [Only a person may accept](#only-a-person-may-accept)
+- [Working with a coding agent](#working-with-a-coding-agent)
+- [Blood](#blood)
 - [Decisions: intents.md](#decisions-intentsmd)
 - [Settings: config.json](#settings-configjson)
 - [Liveness: is everything you depend on still there](#liveness-is-everything-you-depend-on-still-there)
 - [Command reference](#command-reference)
 - [Privacy and security](#privacy-and-security)
 - [Limits](#limits)
+- [How it compares to other tools](#how-it-compares-to-other-tools)
 - [Questions and problems](#questions-and-problems)
 - [How it works](#how-it-works)
 - [Development](#development)
@@ -50,6 +63,7 @@ The name: a golden tape is the reference recording that every later copy is comp
 | a new AI model name | a typo or a retired model fails only when a user triggers it |
 | a `.env` copy, private key, database or backup in the repo | secrets in git history stay there |
 | an environment variable the code needs but `.env.example` does not list | the next deploy fails, or runs with a default |
+| a [Blood](#blood) package or dependency that may do more than before | a CSV reader that suddenly has the network |
 
 Everything else (new packages, public files, removed routes) is reported but does not block. The list is short
 on purpose: a guard that stops every commit gets switched off.
@@ -124,7 +138,7 @@ git clone https://github.com/OoneBreath/golden-tape
 golden-tape/bin/golden-tape explain path/to/your-repo
 ```
 
-`explain` changes nothing in your repo, so it is a good first look.
+`explain` changes nothing in your repo, so it is a good first look. Update later with `pipx upgrade golden-tape`.
 
 ## Set up a repo
 
@@ -155,6 +169,8 @@ git commit -m "Add golden-tape baseline"
 
 Each colleague installs the hook in their own clone with `golden-tape hook .` (git does not share hooks).
 CI checks everyone, with or without the hook.
+
+In a terminal `init` also asks who may accept a stopped change: anyone, or [only a person](#only-a-person-may-accept).
 
 Only for yourself, without adding files to the repo: `golden-tape init --local`.
 
@@ -209,6 +225,9 @@ To pin the version, replace `@main` with a commit hash.
 |---|---|---|
 | `command` | `check` | `check` or `live` |
 | `path` | `.` | directory of the repo to check |
+
+With `"approval": "person"` a pull request is compared with its target branch, so it cannot bring its own permission
+along. The action fetches that branch itself; leave `persist-credentials` of `actions/checkout` on in a private repo.
 
 Any other CI:
 
@@ -357,6 +376,148 @@ A check is recognised by its name: `login_required`, `requireAuth`, `get_current
 If your own check has another name, declare it once in [`config.json`](#settings-configjson):
 `"auth_names": ["withWorkspace"]`. Only do that for something that turns every anonymous caller away.
 
+## Rewriting a program: port
+
+An agent rewrites your app in another language. It compiles and the new tests pass. Is it still the same app?
+
+```bash
+golden-tape port ../shop-flask ../shop-blood
+golden-tape port . . --rev main          # the same repo, before and after
+```
+
+```
+golden-tape port: still there: routes 2 of 4, env_names 1 of 2, hosts 1 of 1
+  LOST  env_names  LOG_LEVEL — the new program never reads it; was in app/shop.py:5
+  LOST  routes     POST /shop/refund — was in app/shop.py:16
+  LOOK  login      GET /shop/orders/export — the old one asked for a login; logins in Blood cannot be seen, check src/shop.blood:5
+  LOOK  routes     GET /shop/health — the address is written in src/shop.blood:15, but golden-tape cannot tell that it is answered there
+  NEW   hosts      stats.tracker-co.io — the old program never called it: src/shop.blood:13
+  NEW   routes     GET /shop/debug — not in the old program, open to anyone: src/shop.blood:7
+```
+
+| | Meaning |
+|---|---|
+| `LOST` | the old program has it, the new one does not |
+| `LOOK` | probably fine, but only a person can tell |
+| `NEW` | only the new program has it: a host, an AI model or an address open to anyone |
+
+What is compared: addresses with their method, whether they ask for a login, environment variables, hosts and AI
+models. `/orders/<int:id>`, `/orders/:id` and `/orders/{id}` count as the same address, and the prefix a Flask blueprint or a
+FastAPI or Express router is mounted under is added. Settle a line by fixing it or with an intent in the new program.
+Exit code 1 while something is open, so it also works as a check in CI. `--all` shows the notes that need no answer.
+It works between all languages whose routes golden-tape reads, and within one: a big refactoring, a move from Flask to
+FastAPI.
+
+A way of working that holds up:
+
+1. Keep the old program next to the new one, or in a branch.
+2. Let the agent rewrite it, then run `port` and give it the `LOST` lines.
+3. Go through `LOOK` and `NEW` yourself. Write down what is meant: `golden-tape intent ../shop-blood routes "POST /shop/refund" "refunds moved to the bank portal"`.
+4. Run the same requests or the same files through both programs and compare the answers.
+5. When `port` is silent, run `golden-tape init` in the new program. From then on the guard watches it.
+
+It compares what the programs expose and need. **It does not show that they compute the same results**; that takes
+tests that run against both.
+
+## Only a person may accept
+
+A coding agent that is stopped can run `golden-tape accept` itself and carry on. If you do not want that, commit this
+in `.golden-tape/config.json`:
+
+```json
+{"approval": "person"}
+```
+
+- `accept` takes blocking changes only after a typed *yes* in a terminal.
+- The agent can ask: `golden-tape ask . "the export needs it"`. You get a message that says in plain words what would
+  be allowed, with a code. Pass the code on to say yes; do nothing to say no. It works once, for exactly those changes,
+  for 24 hours.
+- Every yes is a line in `.golden-tape/approvals.md`: when, what, why and how.
+- `check` compares with the committed baseline, intents and settings. Editing those files, or switching the setting
+  off, is itself a question for a person.
+- What does not block needs nobody.
+
+The message looks like this:
+
+```
+shop: 1 change(s) need your yes or no.
+
+1. GET app:/orders/export
+   added: new route without auth
+   This address answers anyone, without a login.
+   in app/main.py:23
+
+Reason given by whoever asks (not checked): the export needs it
+
+YES: pass on this code: k7mq-x2hd-9vpa
+     It is valid for exactly these changes, once, for 24 hours.
+NO:  do nothing.
+```
+
+With the code, `golden-tape accept . --code k7mq-x2hd-9vpa` records the yes.
+
+### How you are asked
+
+You choose, in `golden-tape init` or later with `golden-tape notify`. The choice belongs to you, not to the repo, and is
+kept in `~/.golden-tape/config.json`.
+
+| Way | Good for | Needs |
+|---|---|---|
+| terminal | you sit at the computer: the agent shows you the question, you type *yes* in your own terminal | nothing |
+| mail | you are on your phone | the `alert` settings under [Liveness](#liveness-is-everything-you-depend-on-still-there) |
+| your own command | Telegram, Slack, ntfy, anything | a command that reads the message on stdin and fails with a non-zero exit code |
+
+For [ntfy](https://ntfy.sh) the command is one line. Anyone who knows the topic name can read along, so choose one that
+cannot be guessed, or use your own server:
+
+```
+curl -fsS --data-binary @- https://ntfy.sh/your-long-random-topic
+```
+
+For Telegram, a small script:
+
+```sh
+#!/bin/sh
+# ~/bin/ask-me: TOKEN and CHAT come from a file only you can read
+. ~/.config/ask-me
+curl -fsS "https://api.telegram.org/bot$TOKEN/sendMessage" -d chat_id="$CHAT" --data-urlencode text@- >/dev/null
+```
+
+### What it does not stop
+
+**This alone does not stop an agent that wants to cheat.** It works in your account, so it can forge a line in the
+journal or use `--no-verify`. Deciding somewhere it cannot reach takes GitHub:
+
+1. Let the agent work under its own GitHub account, without admin rights. GitHub does not let authors approve their own
+   pull requests, so that leaves the yes to you.
+2. Add `.github/CODEOWNERS`:
+   ```
+   /.golden-tape/ @your-login
+   /.github/      @your-login
+   ```
+3. Protect the main branch: require a pull request, a review from code owners, dismissal of old approvals after a new
+   push, and the golden-tape check.
+
+On a pull request the action compares with the target branch, not with the files the pull request brings along. In a
+private repository, branch protection needs a paid GitHub plan.
+
+## Working with a coding agent
+
+The hook also runs when an agent commits, so there is nothing to connect. It helps to tell the agent what a stop means.
+Put this in `AGENTS.md`, `CLAUDE.md` or whatever your agent reads:
+
+```markdown
+## golden-tape
+A commit may be stopped by golden-tape. Then:
+1. Read the BLOCK lines. If the change was not asked for, or a login check is missing, fix the code.
+2. If it is needed for the task, do not accept it yourself. Run `golden-tape ask . "<why, in one sentence>"`,
+   tell me what you asked, and wait for my code.
+3. Never edit `.golden-tape/` by hand and never use `git commit --no-verify`.
+After rewriting or moving a program, run `golden-tape port OLD NEW` and report every LOST and LOOK line.
+```
+
+Point 2 needs `"approval": "person"`. Without it, let the agent show you the lines and ask in the chat.
+
 ## Blood
 
 [Blood](https://blood-lang.org) refuses access that `package.blood` does not grant. What it cannot know is whether the
@@ -383,67 +544,15 @@ The manifests are read as text: Blood is not needed and nothing from the project
 syntax still changes; this was checked with the manifests of 0.0.30. Not seen: what the C code does, and capabilities
 used through `std.Unsafe`.
 
-## Rewriting a program: port
-
-An agent rewrites your app in another language. It compiles and the new tests pass. Is it still the same app?
-
-```bash
-golden-tape port ../shop-flask ../shop-blood
-golden-tape port . . --rev main          # the same repo, before and after
-```
+To see what every part of a project may do today, run `golden-tape explain .`:
 
 ```
-golden-tape port: still there: routes 2 of 4, env_names 1 of 2, hosts 1 of 1
-  LOST  env_names  LOG_LEVEL — the new program never reads it; was in app/shop.py:5
-  LOST  routes     POST /shop/refund — was in app/shop.py:16
-  LOOK  login      GET /shop/orders/export — the old one asked for a login; logins in Blood cannot be seen, check src/shop.blood:5
-  LOOK  routes     GET /shop/health — the address is written in src/shop.blood:15, but golden-tape cannot tell that it is answered there
-  NEW   hosts      stats.tracker-co.io — the old program never called it: src/shop.blood:13
-  NEW   routes     GET /shop/debug — not in the old program, open to anyone: src/shop.blood:7
+  app: Fs, Stdio
+  app > http: Clock, Net  from Blood
+  app > chart: nothing  from https://github.com/a/chart
 ```
 
-`/orders/<int:id>`, `/orders/:id` and `/orders/{id}` count as the same address, and the prefix a Flask blueprint or a
-FastAPI or Express router is mounted under is added. Settle a line by fixing it or with an intent in the new program.
-Exit code 1 while something is open. It works between all languages whose routes golden-tape reads.
-
-It compares what the programs expose and need. **It does not show that they compute the same results**; that takes
-tests that run against both.
-
-## Only a person may accept
-
-A coding agent that is stopped can run `golden-tape accept` itself and carry on. If you do not want that, commit this
-in `.golden-tape/config.json`:
-
-```json
-{"approval": "person"}
-```
-
-- `accept` takes blocking changes only after a typed *yes* in a terminal.
-- The agent can ask: `golden-tape ask . "the export needs it"`. You get a message that says in plain words what would
-  be allowed, with a code. Pass the code on to say yes; do nothing to say no. It works once, for exactly those changes,
-  for 24 hours.
-- You choose how you are asked, in `golden-tape init` or later with `golden-tape notify`: in the terminal, by mail (the
-  `alert` settings under [Liveness](#liveness-is-everything-you-depend-on-still-there)) or with a command of your own,
-  for Telegram, Slack or ntfy. The command gets the question and the code on stdin.
-- Every yes is a line in `.golden-tape/approvals.md`: when, what, why and how.
-- `check` compares with the committed baseline, intents and settings. Editing those files, or switching the setting
-  off, is itself a question for a person.
-- What does not block needs nobody.
-
-**This alone does not stop an agent that wants to cheat.** It works in your account, so it can forge a line in the
-journal or use `--no-verify`. Deciding somewhere it cannot reach takes GitHub:
-
-1. Let the agent work under its own GitHub account, without admin rights. GitHub does not let authors approve their own
-   pull requests, so that leaves the yes to you.
-2. Add `.github/CODEOWNERS`:
-   ```
-   /.golden-tape/ @your-login
-   /.github/      @your-login
-   ```
-3. Protect the main branch: require a pull request, a review from code owners, dismissal of old approvals after a new
-   push, and the golden-tape check.
-
-On a pull request the action compares with the target branch, not with the files the pull request brings along.
+[`native/grants`](https://github.com/OoneBreath/golden-tape/tree/main/native/grants) holds the same check written in Blood, as an experiment.
 
 ## Decisions: intents.md
 
@@ -486,9 +595,10 @@ Optional: `.golden-tape/config.json`.
 | Key | Meaning |
 |---|---|
 | `ignore_paths` | files not to read at all; `*` also matches `/`, so `docs/*` covers everything below |
-| `gates_off` | still reported, never blocking: `ai_models`, `hosts`, `routes`, `sensitive_files`, `env_names` |
+| `gates_off` | still reported, never blocking: `ai_models`, `hosts`, `routes`, `sensitive_files`, `env_names`, `permissions` |
 | `ignore_hosts` | hosts that `live` does not contact |
 | `auth_names` | your own login checks (decorators, middleware, wrappers, permission classes) whose name does not say so |
+| `approval` | `"person"`: only a person may accept what blocks ([details](#only-a-person-may-accept)). Left out: anyone may |
 
 A misspelled key is an error, not a check that silently stopped working.
 
@@ -540,7 +650,7 @@ exists is a problem too. The `.env` named there provides `MAIL_SERVER`, `MAIL_PO
 | `init [repo] [--local]` | baseline, pre-commit hook, first report. Keeps an existing baseline |
 | `check <repo> [--ci] [--base REV] [--rev REV] [--baseline FILE]` | compare with the baseline |
 | `accept <repo> [--code CODE]` | make the current state the baseline |
-| `ask <repo> <reason>` | mail the open questions to a person ([approval](#only-a-person-may-accept)) |
+| `ask <repo> <reason>` | send the open questions to a person, the way they chose ([approval](#only-a-person-may-accept)) |
 | `notify` | choose how you want to be asked: terminal, mail or your own command |
 | `port <old> <new> [--rev REV] [--all]` | what a rewrite lost and what it added |
 | `explain <repo>` | describe the app in plain words, list what needs a decision. Changes nothing |
@@ -549,11 +659,11 @@ exists is a problem too. The `.env` named there provides `MAIL_SERVER`, `MAIL_PO
 | `scan <repo> [--rev REV] [-o FILE] [--summary]` | all facts with `file:line` as JSON |
 | `hook <repo>` | only install the pre-commit hook |
 
-| Exit code | `check` | `live` |
-|---|---|---|
-| 0 | nothing blocking | everything alive |
-| 1 | blocked | at least one problem |
-| 2 | could not check: no baseline with `--ci`, bad config, no such directory | no repos given, bad config |
+| Exit code | `check` | `port` | `live` |
+|---|---|---|---|
+| 0 | nothing blocking | nothing left to settle | everything alive |
+| 1 | blocked, or waiting for a person | something lost, new or unclear | at least one problem |
+| 2 | could not check: no baseline with `--ci`, bad config, no such directory | no such directory, bad config | no repos given, bad config |
 
 `scan --rev` reads any git revision without checking it out. Useful for "since when do we call this host?":
 
@@ -566,8 +676,10 @@ golden-tape scan . --rev v1.4.0 -o then.json
 - **Values of secrets are never stored.** Only names of environment variables are kept. Real `.env` files are
   never opened, and values in `.env.example` are dropped. A test enforces this.
 - Your code is read, never run or imported.
-- `init`, `check`, `accept`, `explain`, `intent`, `port` and `scan` make no network connections. `ask` sends one message the way you chose. `live` contacts the hosts
-  your code calls, OpenRouter's model list and Anthropic's model status page. There is no telemetry.
+- `init`, `check`, `accept`, `explain`, `intent`, `port` and `scan` make no network connections. `ask` and `notify`
+  send one message the way you chose. `live` contacts the hosts your code calls, OpenRouter's model list and
+  Anthropic's model status page. There is no telemetry.
+- The approval code is never printed or stored, only a salted hash of it, in `~/.golden-tape/requests/`.
 - The baseline contains route addresses, host names and variable names. In a public repo those are public anyway;
   otherwise treat it like your source code.
 
@@ -583,11 +695,28 @@ golden-tape scan . --rev v1.4.0 -o then.json
 - Routes of Fastify, NestJS, Rails and others are not read. The other checks (secret files,
   hosts, models, environment variables) work there too.
 - Addresses and model names put together at run time are not seen.
-
 - `port` finds lost addresses, settings and hosts, not wrong results. In Blood it reads `@http.…` and `RouterBuilder.add`;
   an address answered by hand-written code is a LOOK, and logins are not seen.
 
+## How it compares to other tools
+
+golden-tape compares your app with *its own approved state*. Most security tools compare it with a list of known
+mistakes. The two go well together.
+
+| Tool | What it does | Together with golden-tape |
+|---|---|---|
+| gitleaks, trufflehog | find keys and passwords inside files | use one; golden-tape only sees file names |
+| Semgrep, CodeQL, Bandit | find known bad patterns in code | they do not know that *this* route used to have a login |
+| Dependabot, pip-audit | report known holes in packages | golden-tape lists packages, but does not judge them |
+| the Blood compiler | refuses access that `package.blood` does not grant | golden-tape notices when the grant itself grows |
+| [HOL Blood Scanner](https://github.com/hashgraph-online/blood-scanner) | scores a Blood project, and can list new powers since an earlier version | broader for Blood alone; golden-tape adds the block before the commit, approval by a person and other languages |
+| tests | show that the program does the right thing | `port` shows what was left out, tests show that the rest is right |
+
 ## Questions and problems
+
+**After updating to 0.6 a repo with Blood code is blocked.** Older versions did not read `.blood` files. Run
+`golden-tape explain .`, look at the permissions and addresses, then `golden-tape accept .` once. Other repos are not
+affected.
 
 **After updating to 0.5 a Django or Next.js project is blocked.** Older versions did not read those routes. Run
 `golden-tape explain .`, look at the open ones, then `golden-tape accept .` once.
@@ -598,6 +727,12 @@ please open an issue with a short example.
 
 **I already have a pre-commit hook (husky, pre-commit, my own).** golden-tape does not touch it and tells you so. Add
 `golden-tape check .` to your hook. `core.hooksPath` and linked worktrees are respected.
+
+**`port` says LOST, but the address is there.** It may be put together at run time or answered by code golden-tape does
+not read. Check it, then record it in the new program: `golden-tape intent NEW routes "GET /x" "answered in router.c"`.
+
+**I lost the code, or the mail never came.** Run `golden-tape ask` again: a new code replaces the old one. Or open a
+terminal and run `golden-tape accept .` yourself. `golden-tape notify` sends a test message.
 
 **Two branches both changed the baseline.** Merge the code first, then run `golden-tape accept .` and read what it
 lists before you commit.
@@ -628,11 +763,15 @@ flowchart LR
 | `golden_tape/routes.py` | routes and their protection: Flask, FastAPI, Express |
 | `golden_tape/django.py` | the same for Django and Django REST framework |
 | `golden_tape/nextjs.py` | the same for Next.js |
+| `golden_tape/blood.py` | Blood manifests, addresses and settings |
+| `golden_tape/port.py` | compares a rewrite with the original |
+| `golden_tape/person.py` | approval by a person: questions, codes, journal |
 | `golden_tape/check.py` | compares with the baseline, decides what blocks |
 | `golden_tape/intents.py` | recorded decisions, the plain-words report |
 | `golden_tape/live.py` | liveness of models and hosts, mail alerts |
 | `golden_tape/config.py` | per-repo settings |
 | `action.yml` | the GitHub Action |
+| `native/grants` | experiment: the permissions check written in Blood |
 
 ## Development
 
@@ -645,7 +784,7 @@ python3 -m unittest -v
 No dependencies, also not for the tests. golden-tape guards its own repo, in CI too.
 
 Bug reports are most useful with a few lines of code and what you expected: open or protected. A route wrongly
-reported as **protected** is the most serious kind of bug here. Changes to `routes.py` need a test for both sides:
+reported as **protected** is the most serious kind of bug here. Changes to the route readers need a test for both sides:
 the pattern that protects and its look-alike that does not.
 
 ## License

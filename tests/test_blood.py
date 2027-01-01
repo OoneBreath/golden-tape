@@ -93,6 +93,10 @@ class Grants(unittest.TestCase):
         self.assertEqual(self.change('caps: [.Fs, .Stdio]', 'caps: [.Fs, .Stdio] // caps: [.Net]'), {})
         self.assertIn("app", self.change('caps: [.Fs, .Stdio]', 'version: "1.0.0 // }" caps: [.Fs, .Net, .Stdio]'))
 
+    def test_gate_can_be_switched_off(self):
+        from golden_tape import config
+        self.assertIn("permissions", config.GATES)
+
     def test_unreadable_manifest_blocks(self):
         for bad in (APP + "}", APP.replace("caps: [.Fs, .Stdio]", "caps: more()"), APP.replace("[.Fs, .Stdio]", "[.Fs] caps: [.Net]"),
                     "let x = 1", "", APP.replace("source: .Git {", "source: .Http {")):

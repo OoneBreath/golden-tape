@@ -16,7 +16,7 @@ import json
 from pathlib import Path
 
 CONFIG = Path(".golden-tape") / "config.json"
-GATES = ("ai_models", "hosts", "routes", "sensitive_files", "env_names")
+GATES = ("ai_models", "hosts", "routes", "sensitive_files", "env_names", "permissions")
 KEYS = ("ignore_paths", "gates_off", "ignore_hosts", "auth_names")
 
 

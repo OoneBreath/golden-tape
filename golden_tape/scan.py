@@ -17,7 +17,7 @@ from pathlib import Path
 
 from . import blood, config, routes
 
-SCANNER_VERSION = "0.7.0"
+SCANNER_VERSION = "0.7.1"
 MAX_FILE_BYTES = 1_000_000
 
 SKIP_DIRS = {".golden-tape", ".project-brain", ".claude", ".git", "node_modules", "venv", ".venv", "env", "__pycache__", "build", "dist",

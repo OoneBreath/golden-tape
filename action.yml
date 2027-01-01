@@ -1,5 +1,5 @@
 name: golden-tape
-description: Stop changes that add an unprotected route, an unknown host or AI model, a secret file or an undocumented env name
+description: Stop changes that add an unprotected route, an unknown host or AI model, a secret file or an undocumented env name, or wider Blood permissions
 inputs:
   command:
     description: "check (compare with the committed baseline) or live (are models and hosts still alive)"

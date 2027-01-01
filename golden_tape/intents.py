@@ -19,7 +19,7 @@ INTENTS = Path(".golden-tape") / "intents.md"
 RE_SECTION = re.compile(r"^##\s+([a-z_]+)\s*$")
 RE_ITEM = re.compile(r"^\s*[-*]\s+(.+?)\s+(?:—|--)\s+(.+?)\s*$")
 CATEGORIES = ("ai_models", "hosts", "endpoints", "env_names", "routes", "packages",
-              "public_files", "sensitive_files")
+              "public_files", "sensitive_files", "permissions")
 
 
 def intents_path(repo: str | Path) -> Path:
@@ -104,6 +104,10 @@ def needs_decision(result: dict, intents: dict[tuple[str, str], str]) -> list[tu
     for e in f.get("env_names", []):
         if "env-example" not in e.get("source", []) and not find(intents, "env_names", e["value"]):
             out.append(("env_names", e["value"], f"used in code, not in .env.example ({e['locations'][0]})"))
+    for p in f.get("permissions", []):
+        if "(all)" in p.get("caps", []) and not find(intents, "permissions", p["value"]):
+            out.append(("permissions", p["value"], f"cannot be read: {p['problem']}" if p.get("problem") else
+                        f"no `caps`, so it may use every host service ({p['locations'][0]})"))
     return out
 
 
@@ -160,6 +164,17 @@ def explain(result: dict, intents: dict[tuple[str, str], str]) -> str:
     for p in pk:
         eco[p["value"].split(":")[0]] = eco.get(p["value"].split(":")[0], 0) + 1
     L.append(f"\nPackages: {len(pk)} ({', '.join(f'{k} {v}' for k, v in sorted(eco.items())) or '-'})")
+    perms = f.get("permissions", [])
+    if perms:
+        L.append("\nBlood permissions (dependencies from this repo without a limit of their own are left out):")
+        for p in perms:
+            if p.get("caps") == ["(no own limit)"] and not p.get("allow_ffi"):
+                continue
+            extra = [w for w, on in (("C code", p.get("allow_ffi")), (f"links {len(p.get('native', []))} C symbol(s), file(s) or "
+                     "librar(ies)", p.get("native")), (f"trust {p.get('trust')}", p.get("trust"))) if on]
+            L.append(f"  {p['value']}: {', '.join(p.get('caps', []) + extra) or 'nothing'}"
+                     + (f"  from {p['origin']}" if p.get("origin") not in (None, "this repo") else ""))
+        L.append("")
     L.append(f"Public files: {len(f.get('public_files', []))}")
     sens = f.get("sensitive_files", [])
     L.append(f"Sensitive files in the repo: {', '.join(s['value'] for s in sens) if sens else 'none'}")

@@ -6,6 +6,7 @@ Only a few changes block (exit 1), so approval never becomes a reflex:
   - a new route with no auth, or a route that lost its auth
   - a new sensitive file (secrets, keys, databases, backups)
   - a new env name used in code but not documented in .env.example
+  - a Blood package, dependency or grant that may do more than before
 Everything else is reported as info. Line numbers are ignored: moving code is not a change.
 """
 from __future__ import annotations
@@ -14,7 +15,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import config
+from . import blood, config
 from .scan import scan
 
 BASELINE = Path(".golden-tape") / "facts.json"
@@ -56,6 +57,8 @@ def _block_on_added(cat: str, e: dict, cur: dict) -> str | None:
         return "file that should not be in the repo"
     if cat == "env_names" and "env-example" not in e.get("source", []):
         return "used in code but not in .env.example: deploy will miss it"
+    if cat == "permissions":
+        return blood.gained(None, e)
     return None
 
 
@@ -78,6 +81,8 @@ def diff(old: dict, new: dict) -> list[Change]:
                 changes.append(Change("block", cat, "changed", v,
                                       f"auth removed (was {', '.join(ao.get('auth', []))})",
                                       nb[v].get("locations", [])))
+            elif cat == "permissions" and blood.gained(ao, an):
+                changes.append(Change("block", cat, "changed", v, blood.gained(ao, an), nb[v].get("locations", [])))
             elif cat == "env_names" and set(ao.get("source", [])) != set(an.get("source", [])):
                 if "env-example" in ao.get("source", []) and "env-example" not in an.get("source", []):
                     changes.append(Change("block", cat, "changed", v,

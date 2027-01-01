@@ -28,6 +28,7 @@ The name: a golden tape is the reference recording that every later copy is comp
 - [GitHub Actions](#github-actions)
 - [The checks in detail](#the-checks-in-detail)
 - [When a route counts as protected](#when-a-route-counts-as-protected)
+- [Blood](#blood)
 - [Decisions: intents.md](#decisions-intentsmd)
 - [Settings: config.json](#settings-configjson)
 - [Liveness: is everything you depend on still there](#liveness-is-everything-you-depend-on-still-there)
@@ -224,6 +225,7 @@ golden-tape check . --ci
 | `ai_models` | quoted names: `provider/model` as used by OpenRouter, bare `claude-…`, `gpt-…`, `gemini-…` | a new name appears |
 | `env_names` | `os.getenv`, `os.environ`, `process.env`, `import.meta.env`, Dart `fromEnvironment` | the name is missing from `.env.example`, or was removed from it |
 | `sensitive_files` | file names: `.env*` (not examples), keys, certificates, keystores, `*.db`, `*.sqlite`, `*.bak`, dumps | such a file appears and git does not ignore it |
+| `permissions` | `package.blood`, `workspace.blood` ([Blood](#blood)) | a package, dependency or grant may do more than before |
 | `endpoints` | addresses in code, outside comments | never, info only |
 | `packages` | `requirements*.txt`, `pyproject.toml`, `package.json`, `pubspec.yaml` | never, info only |
 | `public_files` | files under `static/`, `public/`, `www/` | never, info only |
@@ -352,6 +354,32 @@ A check is recognised by its name: `login_required`, `requireAuth`, `get_current
 
 If your own check has another name, declare it once in [`config.json`](#settings-configjson):
 `"auth_names": ["withWorkspace"]`. Only do that for something that turns every anonymous caller away.
+
+## Blood
+
+[Blood](https://blood-lang.org) refuses access that `package.blood` does not grant. What it cannot know is whether the
+grant was meant. An agent that hits a refusal can add one word to the manifest; the program then compiles and the
+tests pass. golden-tape keeps the grants in the baseline and stops the commit:
+
+```
+BLOCK permissions     changed  app > csv — may now use: Net, Process  (package.blood:7)
+BLOCK permissions     changed  app > chart — now comes from https://github.com/b/chart (was https://github.com/a/chart)
+```
+
+It blocks when a package, a dependency or a transitive `Grant`
+
+- gets another capability, or loses the `caps` line that limited it,
+- gets `allow_ffi`, `allow_callbacks` or `trust`,
+- links C for the first time, or a new library, archive or linker flag,
+- comes from another repository, even with the same capabilities,
+
+and when a manifest cannot be read. Fewer capabilities, a newer tag and a dependency without capabilities are info.
+`.blood` files are also read for hosts, models, `Env.var("NAME")` and the addresses of `@http.get(…)` and
+`RouterBuilder.add`. Blood has no standard login check, so every address counts as open until you record an intent.
+
+The manifests are read as text: Blood is not needed and nothing from the project is run. Blood is pre-alpha and its
+syntax still changes; this was checked with the manifests of 0.0.30. Not seen: what the C code does, and capabilities
+used through `std.Unsafe`.
 
 ## Decisions: intents.md
 

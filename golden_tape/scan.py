@@ -15,9 +15,9 @@ from datetime import datetime, timezone
 from fnmatch import fnmatchcase
 from pathlib import Path
 
-from . import config, routes
+from . import blood, config, routes
 
-SCANNER_VERSION = "0.5.0"
+SCANNER_VERSION = "0.6.0"
 MAX_FILE_BYTES = 1_000_000
 
 SKIP_DIRS = {".golden-tape", ".project-brain", ".claude", ".git", "node_modules", "venv", ".venv", "env", "__pycache__", "build", "dist",
@@ -27,7 +27,7 @@ LOCKFILES = {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "pubspec.lock",
 TEXT_EXT = {".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".dart", ".html", ".htm",
             ".jinja", ".j2", ".json", ".yaml", ".yml", ".toml", ".cfg", ".ini", ".sh", ".md",
             ".txt", ".env", ".example", ".sample", ".template", ".conf", ".service", ".vue",
-            ".svelte", ".css", ".go", ".rs", ".rb", ".php", ".kt", ".swift"}
+            ".svelte", ".css", ".go", ".rs", ".rb", ".php", ".kt", ".swift", ".blood"}
 
 # --- AI models -----------------------------------------------------------------------------
 AI_PROVIDERS = {
@@ -72,11 +72,11 @@ SENSITIVE_NAME = re.compile(
     r"service[-_]account[^/]*\.json|[^/]*\.sqlite3?|[^/]*\.db|[^/]*\.dump|[^/]*\.bak)$", re.I)
 PUBLIC_DIRS = {"static", "public", "www"}
 CODE_EXT = {".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".dart", ".go", ".rs", ".rb",
-            ".php", ".kt", ".swift", ".vue", ".svelte"}
+            ".php", ".kt", ".swift", ".vue", ".svelte", ".blood"}
 DOC_EXT = (".md", ".rst", ".txt")
 COMMENT_START = ("#", "//", "*", "/*", "<!--", '"""', "'''")
 RE_TEST_PATH = re.compile(r"(^|/)(tests?|spec|__tests__|RunnerTests)(/|$)|(^|/)test_[^/]*$"
-                          r"|_test\.[a-z]+$|\.(test|spec)\.[a-z]+$")
+                          r"|_test\.[a-z]+$|\.(test|spec)\.[a-z]+$|(_tests|_spec|(^|/)tests)\.blood$")
 
 
 @dataclass
@@ -262,6 +262,7 @@ def scan(root: str | Path, rev: str | None = None) -> dict:
     src = Source(Path(root).resolve(), rev)
     facts = Facts()
     code: dict[str, str] = {}
+    grants: dict[str, str] = {}
     conf = config.load(root)
     ignore = conf["ignore_paths"]
     files = [f for f in src.files() if not any(fnmatchcase(f, g) for g in ignore)]
@@ -282,6 +283,11 @@ def scan(root: str | Path, rev: str | None = None) -> dict:
         _packages(path, text, facts)
         if path.endswith((".py",) + routes.JS_EXT):
             code[path] = text
+        if path.rsplit("/", 1)[-1] in ("package.blood", "workspace.blood"):
+            grants[path] = text
+        elif path.endswith(".blood"):
+            blood.code(path, text, facts)
+    blood.manifests(grants, facts)
     found, unparsed = routes.extract(code, conf["auth_names"])
     for r in found:
         for where in r["where"]:

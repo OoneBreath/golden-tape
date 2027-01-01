@@ -419,9 +419,12 @@ in `.golden-tape/config.json`:
 ```
 
 - `accept` takes blocking changes only after a typed *yes* in a terminal.
-- The agent can ask: `golden-tape ask . "the export needs it"`. You get a mail that says in plain words what would be
-  allowed, with a code. Pass the code on to say yes; do nothing to say no. It works once, for exactly those changes, for
-  24 hours. Mail uses the `alert` settings described under [Liveness](#liveness-is-everything-you-depend-on-still-there).
+- The agent can ask: `golden-tape ask . "the export needs it"`. You get a message that says in plain words what would
+  be allowed, with a code. Pass the code on to say yes; do nothing to say no. It works once, for exactly those changes,
+  for 24 hours.
+- You choose how you are asked, in `golden-tape init` or later with `golden-tape notify`: in the terminal, by mail (the
+  `alert` settings under [Liveness](#liveness-is-everything-you-depend-on-still-there)) or with a command of your own,
+  for Telegram, Slack or ntfy. The command gets the question and the code on stdin.
 - Every yes is a line in `.golden-tape/approvals.md`: when, what, why and how.
 - `check` compares with the committed baseline, intents and settings. Editing those files, or switching the setting
   off, is itself a question for a person.
@@ -538,6 +541,7 @@ exists is a problem too. The `.env` named there provides `MAIL_SERVER`, `MAIL_PO
 | `check <repo> [--ci] [--base REV] [--rev REV] [--baseline FILE]` | compare with the baseline |
 | `accept <repo> [--code CODE]` | make the current state the baseline |
 | `ask <repo> <reason>` | mail the open questions to a person ([approval](#only-a-person-may-accept)) |
+| `notify` | choose how you want to be asked: terminal, mail or your own command |
 | `port <old> <new> [--rev REV] [--all]` | what a rewrite lost and what it added |
 | `explain <repo>` | describe the app in plain words, list what needs a decision. Changes nothing |
 | `intent <repo> <category> <value> <reason>` | record that something is on purpose |
@@ -562,7 +566,7 @@ golden-tape scan . --rev v1.4.0 -o then.json
 - **Values of secrets are never stored.** Only names of environment variables are kept. Real `.env` files are
   never opened, and values in `.env.example` are dropped. A test enforces this.
 - Your code is read, never run or imported.
-- `init`, `check`, `accept`, `explain`, `intent`, `port` and `scan` make no network connections. `ask` sends one mail through your own server. `live` contacts the hosts
+- `init`, `check`, `accept`, `explain`, `intent`, `port` and `scan` make no network connections. `ask` sends one message the way you chose. `live` contacts the hosts
   your code calls, OpenRouter's model list and Anthropic's model status page. There is no telemetry.
 - The baseline contains route addresses, host names and variable names. In a public repo those are public anyway;
   otherwise treat it like your source code.

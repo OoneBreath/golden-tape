@@ -139,12 +139,42 @@ def question(name: str, changes: list[Change], reason: str, code: str) -> str:
     return "\n".join(out) + "\n"
 
 
-def ask(repo: str | Path, changes: list[Change], reason: str, mail: dict) -> None:
+def channel() -> tuple[str, object]:
+    """How this person wants to be asked: ("mail", settings), ("command", argv) or ("terminal", None)."""
+    conf = lv.load_config(lv.CONFIG)
+    ask_by = conf.get("ask") or {}
+    via = ask_by.get("via") or ("mail" if conf.get("alert") else "terminal")
+    if via == "mail" and not conf.get("alert"):
+        raise config.ConfigError(f'{lv.CONFIG}: "ask" says mail, but there is no "alert" with the mail settings')
+    if via == "command" and not ask_by.get("command"):
+        raise config.ConfigError(f'{lv.CONFIG}: "ask" says command, but there is no "command"')
+    if via not in ("mail", "command", "terminal"):
+        raise config.ConfigError(f'{lv.CONFIG}: "ask" must be mail, command or terminal')
+    return via, {"mail": conf.get("alert"), "command": ask_by.get("command")}.get(via)
+
+
+def choose(via: str, command: list[str] | None = None) -> None:
+    conf = lv.load_config(lv.CONFIG)
+    conf["ask"] = {"via": via} | ({"command": command} if command else {})
+    lv.CONFIG.parent.mkdir(parents=True, exist_ok=True)
+    lv.CONFIG.write_text(json.dumps(conf, indent=2) + "\n", encoding="utf-8")
+
+
+def send(via: str, how, subject: str, body: str) -> None:
+    if via == "mail":
+        lv.send_alert(how, subject, body)
+    else:                                        # its output is not shown: it could repeat the code
+        p = subprocess.run(how, input=f"{subject}\n\n{body}", text=True, capture_output=True, timeout=30)
+        if p.returncode:
+            raise RuntimeError(f"{how[0]} failed with exit code {p.returncode}")
+
+
+def ask(repo: str | Path, changes: list[Change], reason: str, via: str, how) -> None:
     code = "-".join("".join(secrets.choice(ALPHABET) for _ in range(4)) for _ in range(3))
     salt = secrets.token_hex(16)
     name = Path(repo).resolve().name
-    lv.send_alert(mail, f"[golden-tape] {name}: {len(changes)} change(s) need your approval",
-                  question(name, changes, reason, code))
+    send(via, how, f"[golden-tape] {name}: {len(changes)} change(s) need your approval",
+         question(name, changes, reason, code))
     path = _request_path(repo)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"digest": _digest(changes), "salt": salt, "hash": _hash(code, salt),

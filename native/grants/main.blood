@@ -1,0 +1,313 @@
+/// `grants facts DIR` prints what every package, dependency and grant may do.
+/// `grants check OLD NEW` prints what may do more in NEW than in OLD; exit code 1 when there is any.
+namespace grants
+
+const ALL: str = "(all)"
+const INHERIT: str = "(no own limit)"
+
+/// One holder of rights. Lists are sorted and without repeats.
+pub struct Access {
+    pub key: str,
+    pub caps: Vec<str> = [],
+    pub origin: str = "",
+    pub ffi: bool = false,
+    pub callbacks: Vec<str> = [],
+    pub native: Vec<str> = [],
+    pub trust: str = "",
+    pub problem: bool = false,
+}
+
+priv fn bad(why: str) -> Unreadable { Unreadable { why: why.clone() } }
+
+priv fn tidy(move v: Vec<str>) -> Vec<str> {
+    v.sort()
+    let out: Vec<str> = []
+    for x in v { if out.is_empty() || out[out.len() - 1] != x { out.push(x.clone()) } }
+    out
+}
+
+priv fn no_dot(s: str) -> str {
+    let i: u64 = 0
+    while i < s.len() && s.byte(i) == 46u8 { i += 1 }
+    s[i..s.len()].clone()
+}
+
+priv fn names(v: Val, what: str) -> Vec<str> fails { Unreadable } {
+    if v.kind != .List { fail bad(what) }
+    let out: Vec<str> = []
+    for x in v.items {
+        if !x.is_str() { fail bad(what) }
+        out.push(no_dot(x.text))
+    }
+    tidy(move out)
+}
+
+/// A list of strings; `{ url: … }` or `{ name: … }` counts as its url or name.
+priv fn texts(v: Val, what: str) -> Vec<str> fails { Unreadable } {
+    if !v.truthy() { return [] }
+    if v.kind != .List { fail bad(what) }
+    let out: Vec<str> = []
+    for x in v.items {
+        if x.is_str() { out.push(x.text.clone()); continue }
+        if x.kind != .Obj { fail bad(what) }
+        let found = "?"
+        for k in ["name", "url"] {
+            if x.field(k) is .Some(f) { if f.truthy() {
+                if !f.is_str() { fail bad(what) }
+                found = f.text.clone()
+            } }
+        }
+        out.push(found)
+    }
+    out
+}
+
+priv fn objects(owner: Val, name: str) -> Vec<Val> fails { Unreadable } {
+    let .Some(v) = owner.field(name) else { return [] }
+    if !v.truthy() { return [] }
+    if v.kind != .List { fail bad(name) }
+    for x in v.items { if x.kind != .Obj { fail bad(name) } }
+    v.items.clone()
+}
+
+/// Where it comes from: what you decided to trust.
+priv fn origin(d: Val) -> str fails { Unreadable } {
+    let .Some(s) = d.field("source") else { return "this repo" }
+    if s.kind == .Obj && s.text.ends_with(".Path") { return "this repo" }
+    if s.is_str() && (s.text == ".Blood" || s.text == "Source.Blood") { return "Blood" }
+    if s.kind == .Obj && s.text.ends_with(".Git") {
+        if s.field("url") is .Some(u) { if u.is_str() {
+            let e = u.text.len()
+            while e > 0 && u.text.byte(e - 1) == 47u8 { e -= 1 }
+            let at_end = u.text[0..e].clone()
+            if at_end.ends_with(".git") { at_end = at_end[0..at_end.len() - 4].clone() }
+            if s.field("path") is .Some(p) { if p.truthy() {
+                if !p.is_str() { fail bad("source") }
+                return "$at_end#${p.text}"
+            } }
+            return at_end
+        } }
+    }
+    fail bad("source")
+}
+
+/// C that is compiled or linked in. It is outside everything Blood checks.
+priv fn native(ffi: Val) -> Vec<str> fails { Unreadable } {
+    if !ffi.truthy() { return [] }
+    if ffi.kind != .Obj { fail bad("ffi") }
+    let out: Vec<str> = ["libc"]
+    if ffi.field("symbols") is .Some(s) { if s.truthy() { out = names(s, "symbols")?.map { x => "symbol $x" } } }
+    for n in 0..ffi.keys.len() {
+        let key = ffi.keys[n].clone()
+        let link = ffi.items[n].clone()
+        if link.kind == .Obj {
+            for pair in [("c_sources", "C file"), ("libs", "library"), ("frameworks", "framework"), ("ld_flags", "linker flag"), ("archives", "archive")] {
+                if link.field(pair.0) is .Some(f) { for x in texts(f, pair.0)? { out.push("${pair.1} $x") } }
+            }
+        } else if key != "symbols" && link.kind == .List {
+            for x in texts(link, key)? { out.push("$key $x") }
+        }
+    }
+    tidy(move out)
+}
+
+priv fn access(d: Val, key: str, without: Vec<str>) -> Access fails { Unreadable } {
+    let out = Access { key: key.clone(), caps: without.clone() }
+    if d.field("caps") is .Some(c) { out.caps = names(c, "caps")? }
+    if d.field("allow_ffi") is .Some(f) { out.ffi = f.truthy() }
+    if d.field("allow_callbacks") is .Some(c) { if c.truthy() { out.callbacks = names(c, "allow_callbacks")? } }
+    out
+}
+
+priv fn union(a: Vec<str>, b: Vec<str>) -> Vec<str> {
+    let all = a.clone()
+    for x in b { all.push(x.clone()) }
+    tidy(move all)
+}
+
+/// The same holder named twice has the rights of both.
+priv fn add(mut out: Vec<Access>, move a: Access) {
+    for n in 0..out.len() {
+        if out[n].key == a.key {
+            a.caps = union(out[n].caps, a.caps)
+            a.callbacks = union(out[n].callbacks, a.callbacks)
+            a.native = union(out[n].native, a.native)
+            a.ffi = a.ffi || out[n].ffi
+            if a.trust.is_empty() { a.trust = out[n].trust.clone() }
+            out[n] = a
+            return
+        }
+    }
+    out.push(a)
+}
+
+priv fn add_manifest(m: Val, label: str, mut out: Vec<Access>) fails { Unreadable } {
+    if m.text == "Package" {
+        let own = access(m, label, [ALL.clone()])?
+        if m.field("ffi") is .Some(f) { own.native = native(f)? }
+        if m.field("trust") is .Some(t) { if !(t.is_str() && t.text == ".User") {
+            if !(t.is_str() || t.kind == .Obj) { fail bad("trust") }
+            own.trust = no_dot(t.text)
+        } }
+        add(mut out, move own)
+        if m.field("test_caps") is .Some(c) { if c.truthy() {
+            add(mut out, Access { key: "$label (tests)", caps: names(c, "test_caps")? })
+        } }
+        for pair in [("deps", ""), ("test_deps", " (tests)")] {
+            for d in objects(m, pair.0)? {
+                let .Some(name) = d.field("name") else { fail bad(pair.0) }
+                if !name.is_str() { fail bad(pair.0) }
+                let from_where = origin(d)?
+                let without: Vec<str> = if from_where == "this repo" { [INHERIT.clone()] } else { [] }
+                let a = access(d, "$label > ${name.text}${pair.1}", without)?
+                a.origin = from_where
+                add(mut out, move a)
+            }
+        }
+    }
+    for g in objects(m, "grants")? {
+        let .Some(via) = g.field("via") else { fail bad("grants") }
+        if via.kind != .List || via.items.is_empty() { fail bad("grants") }
+        let key = label.clone()
+        for x in via.items {
+            if !x.is_str() { fail bad("grants") }
+            key.push(" > ${x.text}")
+        }
+        let from_where = origin(g)?
+        let a = access(g, key, [])?
+        a.origin = from_where
+        add(mut out, move a)
+    }
+}
+
+priv fn unreadable(path: str) -> Access { Access { key: "$path (unreadable)", caps: [ALL.clone()], problem: true } }
+
+/// All rights in a set of manifests: (path, text).
+pub fn rights(files: Vec<(str, str)>) -> Vec<Access> {
+    let out: Vec<Access> = []
+    let good: Vec<(str, Val, str)> = []
+    for f in files {
+        let want = if f.0.ends_with("workspace.blood") { "Workspace" } else { "Package" }
+        let .Ok(m) = try read_manifest(f.1, want) else { add(mut out, unreadable(f.0)); continue }
+        let label = "workspace"
+        if want == "Package" {
+            label = ""
+            if m.field("name") is .Some(n) { if n.is_str() { label = "=${n.text}" } }
+            if label.is_empty() { add(mut out, unreadable(f.0)); continue }
+            label = label[1..label.len()].clone()
+        }
+        good.push((f.0.clone(), move m, label))
+    }
+    for g in good {
+        let same: u64 = 0
+        for other in good { if other.2 == g.2 { same += 1 } }
+        let label = if same == 1 { g.2.clone() } else { "${g.2} [${g.0}]" }
+        if (try add_manifest(g.1, label, mut out)).is_err() { add(mut out, unreadable(g.0)) }
+    }
+    out.sort_by_key(|a| a.key.clone())
+    out
+}
+
+priv fn missing(new: Vec<str>, old: Vec<str>) -> Vec<str> { new.filter { x => !old.contains(x) } }
+
+priv fn is_code(x: str) -> bool { x.starts_with("library ") || x.starts_with("archive ") || x.starts_with("linker flag ") }
+
+/// What `new` may do that `old` could not, in words.
+pub fn gained(old: Option<Access>, new: Access) -> Option<str> {
+    let known = old.is_some()
+    let o = (old ?? Access { key: "" }).clone()
+    if new.problem { return if o.problem { .None } else { .Some("cannot read this manifest, so nobody knows what it allows") } }
+    let all = ALL.clone()
+    let inherit = INHERIT.clone()
+    let out: Vec<str> = []
+    if new.caps.contains(all) && !o.caps.contains(all) {
+        out.push("every host service (no `caps`)")
+    } else if new.caps.contains(inherit) {
+        if known && !o.caps.contains(inherit) { out.push("whatever its own manifest allows (`caps` removed here)") }
+    } else if !o.caps.contains(all) && !o.caps.contains(inherit) {
+        let more = missing(new.caps, o.caps)
+        if !more.is_empty() { out.push(std.text.join(more, ", ")) }
+    }
+    if new.ffi && !o.ffi { out.push("C code (allow_ffi)") }
+    let calls = missing(new.callbacks, o.callbacks)
+    if !calls.is_empty() { out.push("callbacks from C (${std.text.join(calls, ", ")})") }
+    let linked = missing(new.native, o.native)
+    let had_c = false
+    for x in o.native { if x.starts_with("C file ") { had_c = true } }
+    if had_c { linked = linked.filter { x => is_code(x) } }
+    if !linked.is_empty() {
+        let n = linked.len()
+        let shown = std.text.join(linked.slice(0, std.num.min(n, 4)), ", ")
+        out.push(if n > 4 { "links $shown and ${n - 4} more" } else { "links $shown" })
+    }
+    if !new.trust.is_empty() && new.trust != o.trust { out.push("trust ${new.trust}") }
+    let why = if out.is_empty() { "" } else { "may now use: ${std.text.join(out, "; ")}" }
+    if known && !o.origin.is_empty() && o.origin != new.origin {
+        let moved = "now comes from ${new.origin} (was ${o.origin})"
+        why = if why.is_empty() { moved } else { "$moved; $why" }
+    }
+    if why.is_empty() { .None } else { .Some(why) }
+}
+
+priv fn skipped(name: str) -> bool {
+    let names: Vec<str> = [".golden-tape", ".project-brain", ".claude", ".git", "node_modules", "venv", ".venv", "env", "build", "dist"]
+    names.contains(name)
+}
+
+priv fn collect(root: str, rel: str, mut out: Vec<(str, str)>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    for e in std.sys.Fs.list(if rel.is_empty() { root } else { "$root/$rel" })? {
+        let path = if rel.is_empty() { e.name.clone() } else { "$rel/${e.name}" }
+        if e.kind == .Dir {
+            if !skipped(e.name) { collect(root, path, mut out)? }
+        } else if e.name == "package.blood" || e.name == "workspace.blood" {
+            out.push((path.clone(), std.sys.Fs.read_text("$root/$path")?))
+        }
+    }
+}
+
+priv fn rights_in(dir: str) -> Vec<Access> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let files: Vec<(str, str)> = []
+    collect(dir, "", mut files)?
+    files.sort_by_key(|f| f.0.clone())
+    rights(files)
+}
+
+priv fn list(v: Vec<str>) -> str { std.text.join(v, ",") }
+
+priv fn line(a: Access) -> str {
+    "${a.key}\t${list(a.caps)}\t${a.origin}\t${a.ffi}\t${list(a.callbacks)}\t${list(a.native)}\t${a.trust}\t${a.problem}\n"
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let args = std.os.args()
+    let out = std.bytes.Bytes.new()
+    if args.len() == 2 && args[0] == "facts" {
+        for a in rights_in(args[1])? { out.push_str(line(a)) }
+        std.sys.Stdio.write_out(out)?
+        return 0u8
+    }
+    if args.len() != 3 || args[0] != "check" {
+        std.sys.Stdio.eprintln("grants facts DIR | grants check OLD NEW")
+        return 2u8
+    }
+    let old: Map<str, Access> = Map.new()
+    for a in rights_in(args[1])? { old.insert(a.key.clone(), a.clone()) }
+    let blocked = 0u8
+    for a in rights_in(args[2])? {
+        if gained(old.get_cloned(a.key), a) is .Some(why) {
+            out.push_str("BLOCK ${a.key} — $why\n")
+            blocked = 1u8
+        }
+    }
+    std.sys.Stdio.write_out(out)?
+    blocked
+}
+
+priv fn with_caps(caps: str) -> Vec<Access> { rights([("package.blood", "Package { name: \"a\" caps: [$caps] }")]) }
+
+test "a wider grant is seen, a narrower one is not" {
+    let old = with_caps(".Fs")
+    let new = with_caps(".Fs, .Net")
+    assert gained(.Some(old[0].clone()), new[0]) == .Some("may now use: Net")
+    assert gained(.Some(new[0].clone()), old[0]) is .None
+}

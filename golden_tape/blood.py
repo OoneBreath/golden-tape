@@ -35,7 +35,7 @@ _TOKEN = re.compile(r"""
   | (?P<num>-?\d[\w.]*)
   | (?P<name>\.?[A-Za-z_][\w]*(?:\.[A-Za-z_]\w*)*)
   | (?P<punct>[{}\[\]():@=])
-""", re.X | re.S)
+""", re.X | re.S | re.A)
 
 
 def _tokens(text: str) -> list[tuple[str, str, int]]:
@@ -124,6 +124,21 @@ def _names(v, what: str) -> list[str]:
     return sorted({x.lstrip(".") for x in v})
 
 
+def _texts(v, what: str) -> list[str]:
+    """A list of strings; `{ url: … }` or `{ name: … }` counts as its url or name."""
+    if not v:
+        return []
+    if not isinstance(v, list):
+        raise Unreadable(what)
+    out = []
+    for x in v:
+        x = (x.get("url") or x.get("name") or "?") if isinstance(x, dict) else x
+        if not isinstance(x, str):
+            raise Unreadable(what)
+        out.append(x)
+    return out
+
+
 def _items(owner: dict, name: str) -> list[dict]:
     v = owner.get(name) or []
     if not isinstance(v, list) or not all(isinstance(x, dict) for x in v):
@@ -139,7 +154,9 @@ def _source(d: dict) -> tuple[str, str]:
     if s in (".Blood", "Source.Blood"):
         return "Blood", ""
     if isinstance(s, dict) and s[""].endswith(".Git") and isinstance(s.get("url"), str):
-        where = re.sub(r"(\.git)?/*$", "", s["url"]) + (f"#{s['path']}" if s.get("path") else "")
+        if not isinstance(s.get("path") or "", str):
+            raise Unreadable("source")
+        where = s["url"].rstrip("/").removesuffix(".git") + (f"#{s['path']}" if s.get("path") else "")
         return where, next((f"{k} {s[k]}" for k in ("rev", "tag", "branch") if s.get(k)), "")
     raise Unreadable("source")
 
@@ -155,12 +172,9 @@ def _native(ffi) -> list[str]:
         if isinstance(link, dict):
             for field, word in (("c_sources", "C file"), ("libs", "library"), ("frameworks", "framework"),
                                 ("ld_flags", "linker flag"), ("archives", "archive")):
-                for x in link.get(field) or []:
-                    out.add(f"{word} {x if isinstance(x, str) else x.get('url') or x.get('name') or '?'}")
+                out |= {f"{word} {x}" for x in _texts(link.get(field), field)}
         elif key not in ("", "#", "symbols") and isinstance(link, list):
-            out |= {f"{key} {x}" for x in link if isinstance(x, str)}
-            if any(not isinstance(x, str) for x in link):
-                out |= {f"{key} {x.get('url') or x.get('name') or '?'}" for x in link if isinstance(x, dict)}
+            out |= {f"{key} {x}" for x in _texts(link, key)}
     return sorted(out)
 
 
@@ -183,7 +197,10 @@ def _add_manifest(path: str, pkg: dict, label: str, facts) -> None:
         if pkg.get("ffi") is not None:
             own["native"] = _native(pkg["ffi"])
         if pkg.get("trust") not in (None, ".User"):
-            own["trust"] = str(pkg["trust"]).lstrip(".")
+            trust = pkg["trust"][""] if isinstance(pkg["trust"], dict) else pkg["trust"]
+            if not isinstance(trust, str):
+                raise Unreadable("trust")
+            own["trust"] = trust.lstrip(".")
         fact(label, pkg["#"], **own)
         if pkg.get("test_caps"):
             fact(f"{label} (tests)", pkg["#"], caps=_names(pkg["test_caps"], "test_caps"))
@@ -199,7 +216,7 @@ def _add_manifest(path: str, pkg: dict, label: str, facts) -> None:
                               spec=" ".join(x for x in (origin, version) if x), dev=field == "test_deps")
     for g in _items(pkg, "grants"):
         via = g.get("via")
-        if not isinstance(via, list) or not via:
+        if not isinstance(via, list) or not via or not all(isinstance(x, str) for x in via):
             raise Unreadable("grants")
         fact(f"{label} > {' > '.join(map(str, via))}", g["#"], origin=_source(g)[0], **_access(g, []))
 

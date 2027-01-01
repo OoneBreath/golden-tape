@@ -1,0 +1,8 @@
+/// golden-tape's check of Blood permissions, written in Blood.
+Package {
+    name: "grants"
+    version: "0.1.0"
+    entry: "grants.main"
+    // it reads manifests and prints; it cannot write, start programs or use the network without this line changing
+    caps: [.Fs, .Env, .Stdio]
+}

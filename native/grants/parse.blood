@@ -1,0 +1,207 @@
+/// A reader for the literal syntax of `package.blood` and `workspace.blood`. Nothing is run.
+namespace grants
+
+@derive(Copy, Eq, Show) pub enum Kind { Text, Name, List, Obj, True, False, None, Punct, End }
+
+/// What cannot be read must not pass quietly.
+pub struct Unreadable { pub why: str }
+
+/// One value. `Name { field: value … }` keeps its name in `text`, its fields in `keys` and `items`.
+pub struct Val {
+    pub kind: Kind,
+    pub text: str = "",
+    pub line: u64 = 0,
+    pub keys: Vec<str> = [],
+    pub items: Vec<Val> = [],
+}
+
+priv struct Token { kind: Kind, text: str, line: u64 }
+
+priv fn is_digit(b: u8) -> bool { b >= 48u8 && b <= 57u8 }
+priv fn is_start(b: u8) -> bool { (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8 }
+priv fn is_word(b: u8) -> bool { is_start(b) || is_digit(b) }
+priv fn is_space(b: u8) -> bool { b == 32u8 || (b >= 9u8 && b <= 13u8) }
+
+/// The byte at `i`, or 0 past the end.
+priv fn at(s: str, i: u64) -> u8 { if i < s.len() { s.byte(i) } else { 0u8 } }
+
+priv fn find_from(s: str, what: str, from_at: u64) -> Option<u64> {
+    try s.find_from(what, from_at)
+}
+
+/// End of a name such as `.Blood` or `grants.main` that starts at `i`; `i` itself when there is none.
+priv fn name_end(s: str, i: u64) -> u64 {
+    let p = if at(s, i) == 46u8 { i + 1 } else { i }
+    if !is_start(at(s, p)) { return i }
+    while is_word(at(s, p)) { p += 1 }
+    while at(s, p) == 46u8 && is_start(at(s, p + 1)) {
+        p += 1
+        while is_word(at(s, p)) { p += 1 }
+    }
+    p
+}
+
+/// A string literal that starts at `i`: (its text, where it ends).
+priv fn string_at(s: str, i: u64) -> Option<(str, u64)> {
+    let p = if at(s, i) == 98u8 { i + 1 } else { i }
+    if at(s, p) == 114u8 {
+        let q = p + 1
+        while at(s, q) == 35u8 { q += 1 }
+        if at(s, q) != 34u8 { return .None }
+        let close = "\""
+        for _ in 0..(q - p - 1) { close.push("#") }
+        let .Some(e) = find_from(s, close, q + 1) else { return .None }
+        return .Some((s[q + 1..e].clone(), e + close.len()))
+    }
+    if p == i && at(s, i) == 34u8 && at(s, i + 1) == 34u8 && at(s, i + 2) == 34u8 {
+        if find_from(s, "\"\"\"", i + 3) is .Some(e) { return .Some((s[i + 3..e].clone(), e + 3)) }
+    }
+    if at(s, p) != 34u8 { return .None }
+    let q = p + 1
+    while q < s.len() {
+        let b = s.byte(q)
+        if b == 34u8 { return .Some((s[p + 1..q].clone(), q + 1)) }
+        if b == 10u8 { return .None }
+        q += if b == 92u8 { 2 } else { 1 }
+    }
+    .None
+}
+
+priv fn tokens(s: str) -> Vec<Token> fails { Unreadable } {
+    let out: Vec<Token> = []
+    let i: u64 = 0
+    let line: u64 = 1
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 10u8 { line += 1 }
+        if is_space(b) || b == 44u8 || b == 59u8 { i += 1; continue }
+        if b == 47u8 && at(s, i + 1) == 47u8 {
+            while i < s.len() && s.byte(i) != 10u8 { i += 1 }
+            continue
+        }
+        if string_at(s, i) is .Some(found) {
+            let end = found.1
+            out.push(Token { kind: .Text, text: found.0.clone(), line })
+            while i < end { if s.byte(i) == 10u8 { line += 1 }; i += 1 }
+            continue
+        }
+        if is_digit(b) || (b == 45u8 && is_digit(at(s, i + 1))) {
+            let e = i + 1
+            while is_word(at(s, e)) || at(s, e) == 46u8 { e += 1 }
+            out.push(Token { kind: .Text, text: s[i..e].clone(), line })
+            i = e
+            continue
+        }
+        let e = name_end(s, i)
+        if e > i {
+            out.push(Token { kind: .Name, text: s[i..e].clone(), line })
+            i = e
+            continue
+        }
+        // { } [ ] ( ) : @ =
+        if b == 123u8 || b == 125u8 || b == 91u8 || b == 93u8 || b == 40u8 || b == 41u8 || b == 58u8 || b == 64u8 || b == 61u8 {
+            out.push(Token { kind: .Punct, text: s[i..i + 1].clone(), line })
+            i += 1
+            continue
+        }
+        fail Unreadable { why: "line $line" }
+    }
+    out
+}
+
+priv fn punct(t: Vec<Token>, i: u64, what: str) -> bool {
+    i < t.len() && t[i].kind == .Punct && t[i].text == what
+}
+
+priv fn expect(t: Vec<Token>, mut i: u64, what: str) fails { Unreadable } {
+    if i >= t.len() { fail Unreadable { why: "ends too early" } }
+    if !punct(t, i, what) { fail Unreadable { why: "line ${t[i].line}: expected $what" } }
+    i += 1
+}
+
+priv fn value(t: Vec<Token>, mut i: u64, depth: u64) -> Val fails { Unreadable } {
+    if i >= t.len() { fail Unreadable { why: "ends too early" } }
+    if depth > 100 { fail Unreadable { why: "nested too deeply" } }
+    let kind = t[i].kind
+    let text = t[i].text.clone()
+    let line = t[i].line
+    i += 1
+    if kind == .Text { return Val { kind: .Text, text, line } }
+    if kind == .Punct && text == "[" {
+        let items: Vec<Val> = []
+        while !punct(t, i, "]") { items.push(value(t, mut i, depth + 1)?) }
+        i += 1
+        return Val { kind: .List, line, items }
+    }
+    if kind != .Name { fail Unreadable { why: "line $line: unexpected $text" } }
+    let some = text.ends_with("Some")
+    if punct(t, i, "(") {
+        i += 1
+        let inner = value(t, mut i, depth + 1)?
+        expect(t, mut i, ")")?
+        if some { return inner }
+        return Val { kind: .Obj, text, line, keys: ["value"], items: [move inner] }
+    }
+    if !punct(t, i, "{") {
+        let k: Kind = if text == "true" { .True } else if text == "false" { .False } else if text == ".None" || text == "None" { .None } else { .Name }
+        return Val { kind: k, text, line }
+    }
+    i += 1
+    let keys: Vec<str> = []
+    let items: Vec<Val> = []
+    while !punct(t, i, "}") {
+        if i >= t.len() { fail Unreadable { why: "ends too early" } }
+        let name = t[i].text.clone()
+        if t[i].kind != .Name || keys.contains(name) { fail Unreadable { why: "line ${t[i].line}: field twice or unexpected: $name" } }
+        i += 1
+        expect(t, mut i, ":")?
+        keys.push(name)
+        items.push(value(t, mut i, depth + 1)?)
+    }
+    i += 1
+    let out = Val { kind: .Obj, text, line, keys, items }
+    if out.text.ends_with(".Some") && out.field("value") is .Some(inner) { return inner }
+    out
+}
+
+/// A field that is there and is not `.None`.
+pub fn Val.field(v: Val, name: str) -> Option<Val> {
+    for n in 0..v.keys.len() {
+        if v.keys[n] == name && v.items[n].kind != .None { return .Some(v.items[n].clone()) }
+    }
+    .None
+}
+
+/// Set to anything but false, "" or [].
+pub fn Val.truthy(v: Val) -> bool {
+    match v.kind {
+        .None | .False => false,
+        .Text | .Name => !v.text.is_empty(),
+        .List => !v.items.is_empty(),
+        _ => true,
+    }
+}
+
+pub fn Val.is_str(v: Val) -> bool { v.kind == .Text || v.kind == .Name }
+
+pub fn read_manifest(source: str, want: str) -> Val fails { Unreadable } {
+    let t = tokens(source)?
+    let i: u64 = 0
+    let top = value(t, mut i, 0)?
+    if i != t.len() || top.kind != .Obj || top.text != want { fail Unreadable { why: "not one $want { … }" } }
+    top
+}
+
+test "strings, raw strings and comments" {
+    let v = read_manifest("Package { name: \"a // b\" // c: [.Net]\n x: r#\"q\"z\"# y: [1, .Fs] }", "Package")?
+    assert v.keys.len() == 3
+    assert v.items[0].text == "a // b"
+    assert v.items[1].text == "q\"z"
+    assert v.items[2].items[1].text == ".Fs"
+}
+
+test "a field given twice is refused" {
+    assert (try read_manifest("Package { caps: [.Fs] caps: [.Net] }", "Package")).is_err()
+    assert (try read_manifest("Package { name: \"x\" }}", "Package")).is_err()
+    assert (try read_manifest("", "Package")).is_err()
+}

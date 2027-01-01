@@ -70,7 +70,7 @@ class Person(unittest.TestCase):
         good = self.code()
         self.assertEqual(run("accept", self.root, "--code", good)[0], 0)
         self.assertRegex((self.root / person.JOURNAL).read_text(),
-                         r"- \d{4}-\d\d-\d\d · routes · GET bp:/open · added: .* — customers need it \(code from mail\)")
+                         r"- \d{4}-\d\d-\d\d · routes · GET bp:/open · added: .* — customers need it \(code\)")
         self.assertEqual(self.commit("open").returncode, 0)
         self.assertEqual(run("accept", self.root, "--code", good)[0], 0)      # nothing waiting: nothing to allow
         self.write("app/new2.py", OPEN.replace("open", "open2"))
@@ -142,7 +142,38 @@ class Person(unittest.TestCase):
         self.write("app/new.py", OPEN)
         code, out, _ = run("ask", self.root, "x")
         self.assertEqual(code, 1)
-        self.assertIn("show this to a person", out)
+        self.assertIn("Show this to the person", out)
+
+    def test_own_command_gets_the_code_and_the_agent_does_not(self):
+        box = self.root.parent / (self.root.name + "-box")
+        person.choose("command", ["sh", "-c", f"tee {box}"])
+        self.write("app/new.py", OPEN)
+        code, out, err = run("ask", self.root, "x")
+        self.assertEqual(code, 0, err)
+        secret = re.search(r"code: (\S+)", box.read_text()).group(1)
+        self.assertNotIn(secret, out + err)
+        self.assertEqual(json.loads(lv.CONFIG.read_text())["alert"], MAIL)     # other settings stay
+        self.assertEqual(run("accept", self.root, "--code", secret)[0], 0)
+
+    def test_failed_sending_is_said(self):
+        person.choose("command", ["false"])
+        self.write("app/new.py", OPEN)
+        code, _, err = run("ask", self.root, "x")
+        self.assertEqual(code, 2)
+        self.assertIn("could not be sent", err)
+
+    def test_choosing_in_a_terminal_only(self):
+        self.assertIn("questions go by mail", run("notify")[1])
+        home = Path(tempfile.mkdtemp(prefix="gt-home-"))
+        root = _repo(BASE)
+        a, b = pty.openpty()
+        os.write(a, b"2\n1\n")
+        p = subprocess.run([sys.executable, "-m", "golden_tape", "init", str(root)], stdin=b, stdout=b, stderr=b,
+                           cwd=Path(__file__).parent.parent, env=dict(os.environ, HOME=str(home)), timeout=30)
+        os.close(a), os.close(b)
+        self.assertEqual(p.returncode, 0)
+        self.assertEqual(json.loads((root / ".golden-tape/config.json").read_text()), {"approval": "person"})
+        self.assertEqual(json.loads((home / ".golden-tape/config.json").read_text())["ask"], {"via": "terminal"})
 
     def test_off_by_default(self):
         root = _repo(BASE)

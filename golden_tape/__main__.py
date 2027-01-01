@@ -6,6 +6,7 @@
   accept <repo> [--baseline PATH]                         A2: accept the current scan as the new baseline
   hook   <repo>                                           A2: install the check as a git pre-commit hook
   ask    <repo> <reason>                                  mail the open questions to a person, with a code
+  notify                                                  choose how you want to be asked
   port   <old> <new> [--rev REV]                          a rewrite: what got lost, what is new
   live   [repo ...] [--alert] [--test-alert]              A3: are models and hosts still alive
   explain <repo>                                          A4: describe the app back; list what needs a decision
@@ -148,8 +149,8 @@ def _permission(a, waiting) -> tuple[str | None, str]:
     _print_changes(waiting)
     if a.code:
         reason, problem = person.redeem(a.repo, waiting, a.code)
-        return reason, problem or "code from mail"
-    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return reason, problem or "code"
+    if not _interactive():
         return None, (f"this repo wants a person to decide.\nAsk for it: golden-tape ask {a.repo} \"why this is needed\"")
     if input("\nAllow this? Type yes: ").strip().lower() != "yes":
         return None, "no yes was given"
@@ -165,16 +166,70 @@ def cmd_ask(a):
     if not waiting:
         print("golden-tape: nothing is waiting for approval")
         return 0
-    mail = lv.load_config(lv.CONFIG).get("alert")
-    if not mail:
+    via, how = person.channel()
+    if via == "terminal":
         _print_changes(waiting)
-        print(f"\nNo mail is set up in {lv.CONFIG}, so show this to a person, who runs in a terminal:\n"
+        print("\nShow this to the person, who runs in a terminal:\n"
               f"golden-tape accept {shlex.quote(str(Path(a.repo).resolve()))}")
         return 1
-    person.ask(a.repo, waiting, a.reason, mail)
-    print(f"golden-tape: {len(waiting)} question(s) sent by mail. With the code from the person:\n"
+    try:
+        person.ask(a.repo, waiting, a.reason, via, how)
+    except (OSError, RuntimeError, KeyError, subprocess.TimeoutExpired) as e:
+        print(f"golden-tape: the question could not be sent ({type(e).__name__}: {e})", file=sys.stderr)
+        return 2
+    print(f"golden-tape: {len(waiting)} question(s) sent by {via}. With the code from the person:\n"
           f"golden-tape accept {a.repo} --code CODE")
     return 0
+
+
+def _interactive() -> bool:
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def cmd_notify(a):
+    if not _interactive():
+        print(f"golden-tape: questions go by {person.channel()[0]}. To change that, a person runs this in a terminal.")
+        return 0
+    print("How should golden-tape ask you, when an agent needs your yes?\n"
+          "  1  here: the agent shows you the question, you type yes in a terminal\n"
+          "  2  by mail, with a code you pass on\n"
+          "  3  with a command of yours (Telegram, Slack, ntfy, ...): it gets the question and the code on stdin")
+    pick = input("1, 2 or 3: ").strip()
+    if pick == "1":
+        person.choose("terminal")
+    elif pick == "2":
+        if not lv.load_config(lv.CONFIG).get("alert"):
+            print(f"Mail needs the \"alert\" settings in {lv.CONFIG} first; the README shows them under Liveness.")
+            return 2
+        person.choose("mail")
+    elif pick == "3":
+        command = shlex.split(input("Command: "))
+        if not command:
+            return 2
+        person.choose("command", command)
+    else:
+        print("nothing changed")
+        return 2
+    via, how = person.channel()
+    if via != "terminal":
+        try:
+            person.send(via, how, "[golden-tape] TEST", "Questions from golden-tape will reach you here. Nothing to do.\n")
+        except (OSError, RuntimeError, KeyError, subprocess.TimeoutExpired) as e:
+            print(f"saved, but the test message failed: {type(e).__name__}: {e}", file=sys.stderr)
+            return 2
+        print("A test message is on its way.")
+    print(f"golden-tape: saved, questions go by {via}")
+    return 0
+
+
+def _offer_person(repo: Path) -> None:
+    """Asked once, when `init` is run by a person."""
+    if (repo / config.CONFIG).exists() or not _interactive():
+        return
+    print("\nWho may accept a change that was stopped?\n  1  anyone, also a coding agent\n  2  only a person")
+    if input("1 or 2 [1]: ").strip() == "2":
+        (repo / config.CONFIG).write_text('{"approval": "person"}\n', encoding="utf-8")
+        cmd_notify(None)
 
 
 def cmd_port(a):
@@ -215,6 +270,7 @@ def cmd_init(a):
         print(f"golden-tape: baseline written to {path}")
     if a.local:
         _keep_local(repo)
+    _offer_person(repo)
     rc = cmd_hook(a)
     print()
     print(it.explain(current, it.load(repo)))
@@ -315,6 +371,7 @@ def main(argv=None) -> int:
     ac = sub.add_parser("accept"); ac.add_argument("repo"); ac.add_argument("--baseline")
     ac.add_argument("--code", help="the code a person got from `golden-tape ask`")
     q = sub.add_parser("ask"); q.add_argument("repo"); q.add_argument("reason")
+    sub.add_parser("notify")
     pt = sub.add_parser("port"); pt.add_argument("old"); pt.add_argument("new")
     pt.add_argument("--rev", help="read OLD at this git revision"); pt.add_argument("--all", action="store_true")
     h = sub.add_parser("hook"); h.add_argument("repo")
@@ -327,7 +384,7 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     try:
         return {"init": cmd_init, "scan": cmd_scan, "check": cmd_check, "accept": cmd_accept, "hook": cmd_hook,
-                "live": cmd_live, "ask": cmd_ask, "port": cmd_port, "explain": cmd_explain, "intent": cmd_intent}[a.cmd](a)
+                "live": cmd_live, "ask": cmd_ask, "notify": cmd_notify, "port": cmd_port, "explain": cmd_explain, "intent": cmd_intent}[a.cmd](a)
     except (FileNotFoundError, config.ConfigError) as e:
         print(f"golden-tape: {e}", file=sys.stderr)
         return 2

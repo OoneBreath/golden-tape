@@ -5,6 +5,8 @@
   check  <repo> [--baseline PATH] [--rev REV] [--ci]      A2: diff against accepted baseline; exit 1 = blocked
   accept <repo> [--baseline PATH]                         A2: accept the current scan as the new baseline
   hook   <repo>                                           A2: install the check as a git pre-commit hook
+  ask    <repo> <reason>                                  mail the open questions to a person, with a code
+  port   <old> <new> [--rev REV]                          a rewrite: what got lost, what is new
   live   [repo ...] [--alert] [--test-alert]              A3: are models and hosts still alive
   explain <repo>                                          A4: describe the app back; list what needs a decision
   intent <repo> <category> <value> <reason>               A4: record that something is on purpose
@@ -21,6 +23,7 @@ from . import check as chk
 from . import config
 from . import intents as it
 from . import live as lv
+from . import person, port
 from .scan import scan
 
 HOOK_MARK = "# golden-tape pre-commit"
@@ -83,6 +86,21 @@ def cmd_check(a):
         status = "ok"
     path = chk.baseline_path(a.repo, a.baseline)
     name = current["repo"]
+    ref = a.base or "HEAD"
+    if a.base and subprocess.run(["git", "-C", str(a.repo), "rev-parse", "-q", "--verify", f"{a.base}^{{commit}}"],
+                                 capture_output=True).returncode:
+        print(f"golden-tape: no such revision: {a.base}", file=sys.stderr)
+        return 2
+    if not a.rev and not a.baseline and path.exists() and person.required(a.repo, ref):
+        waiting = person.pending(a.repo, current, ref)
+        if waiting:
+            print(f"golden-tape: {name}: needs the approval of a person")
+            _print_changes(waiting)
+            if a.ci and os.environ.get("GITHUB_ACTIONS") == "true":
+                _annotate(waiting)
+            print(f"\n{len(waiting)} waiting. A person runs: golden-tape accept {a.repo}"
+                  f"\nAnyone else asks for it:  golden-tape ask {a.repo} \"why this is needed\"")
+            return 1
     if status == "new-baseline" and a.ci:
         print(f"golden-tape: {name}: no baseline at {path}. Run `golden-tape init` locally and commit "
               ".golden-tape/", file=sys.stderr)
@@ -109,12 +127,71 @@ def cmd_check(a):
 def cmd_accept(a):
     status, changes, current = chk.check(a.repo, a.baseline)
     path = chk.baseline_path(a.repo, a.baseline)
+    if not a.baseline and person.required(a.repo):
+        waiting = person.pending(a.repo, current)
+        if waiting:
+            reason, how = _permission(a, waiting)
+            if reason is None:
+                print(f"golden-tape: not accepted: {how}", file=sys.stderr)
+                return 1
+            print(f"golden-tape: written down in {person.record(a.repo, waiting, reason, how)}")
     if changes:
         print("accepting:")
         _print_changes(changes)
     chk.write_baseline(path, current)
     print(f"golden-tape: baseline written to {path}")
     return 0
+
+
+def _permission(a, waiting) -> tuple[str | None, str]:
+    """(reason, how it was given) or (None, why not)."""
+    _print_changes(waiting)
+    if a.code:
+        reason, problem = person.redeem(a.repo, waiting, a.code)
+        return reason, problem or "code from mail"
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return None, (f"this repo wants a person to decide.\nAsk for it: golden-tape ask {a.repo} \"why this is needed\"")
+    if input("\nAllow this? Type yes: ").strip().lower() != "yes":
+        return None, "no yes was given"
+    return input("Why (one line, for the journal): "), "typed in a terminal"
+
+
+def cmd_ask(a):
+    if not person.required(a.repo):
+        print('golden-tape: this repo does not ask for a person; set "approval": "person" in .golden-tape/config.json',
+              file=sys.stderr)
+        return 2
+    waiting = person.pending(a.repo, scan(a.repo))
+    if not waiting:
+        print("golden-tape: nothing is waiting for approval")
+        return 0
+    mail = lv.load_config(lv.CONFIG).get("alert")
+    if not mail:
+        _print_changes(waiting)
+        print(f"\nNo mail is set up in {lv.CONFIG}, so show this to a person, who runs in a terminal:\n"
+              f"golden-tape accept {shlex.quote(str(Path(a.repo).resolve()))}")
+        return 1
+    person.ask(a.repo, waiting, a.reason, mail)
+    print(f"golden-tape: {len(waiting)} question(s) sent by mail. With the code from the person:\n"
+          f"golden-tape accept {a.repo} --code CODE")
+    return 0
+
+
+def cmd_port(a):
+    found, summary = port.compare(a.old, a.new, a.rev)
+    print(f"golden-tape port: still there: {', '.join(summary)}")
+    for f in found:
+        if f.problem or a.all:
+            print(f.line())
+    n = sum(f.problem for f in found)
+    rest = len(found) - n
+    if n:
+        print(f"\n{n} to settle: fix it, or record why it is meant:  golden-tape intent {a.new} <category> \"<value>\" \"why\""
+              "\n(for login the category is routes)")
+    if rest and not a.all:
+        print(f"{rest} note(s) hidden, show them with --all")
+    print("This compares what both programs expose and need, not what they compute.")
+    return 1 if n else 0
 
 
 def _git_path(repo: Path, name: str) -> Path:
@@ -233,8 +310,13 @@ def main(argv=None) -> int:
     s = sub.add_parser("scan"); s.add_argument("repo"); s.add_argument("--rev")
     s.add_argument("-o", "--out"); s.add_argument("--summary", action="store_true")
     c = sub.add_parser("check"); c.add_argument("repo"); c.add_argument("--baseline"); c.add_argument("--rev")
+    c.add_argument("--base", help="with \"approval\": \"person\": the revision whose baseline counts (default HEAD)")
     c.add_argument("--ci", action="store_true", help="fail without a baseline; annotate GitHub pull requests")
     ac = sub.add_parser("accept"); ac.add_argument("repo"); ac.add_argument("--baseline")
+    ac.add_argument("--code", help="the code a person got from `golden-tape ask`")
+    q = sub.add_parser("ask"); q.add_argument("repo"); q.add_argument("reason")
+    pt = sub.add_parser("port"); pt.add_argument("old"); pt.add_argument("new")
+    pt.add_argument("--rev", help="read OLD at this git revision"); pt.add_argument("--all", action="store_true")
     h = sub.add_parser("hook"); h.add_argument("repo")
     lvp = sub.add_parser("live"); lvp.add_argument("repos", nargs="*"); lvp.add_argument("--config")
     lvp.add_argument("--alert", action="store_true", help="send mail on change, keep state (cron mode)")
@@ -245,7 +327,7 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     try:
         return {"init": cmd_init, "scan": cmd_scan, "check": cmd_check, "accept": cmd_accept, "hook": cmd_hook,
-                "live": cmd_live, "explain": cmd_explain, "intent": cmd_intent}[a.cmd](a)
+                "live": cmd_live, "ask": cmd_ask, "port": cmd_port, "explain": cmd_explain, "intent": cmd_intent}[a.cmd](a)
     except (FileNotFoundError, config.ConfigError) as e:
         print(f"golden-tape: {e}", file=sys.stderr)
         return 2

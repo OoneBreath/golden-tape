@@ -340,7 +340,7 @@ class Logins:
     failure leaves the handler (`?`, `match (try …)`, `else { return … }`). A login in a layer around the handlers, or
     further down, is not followed: the address then counts as open.
     """
-    GUARD = re.compile(r"(?:[\w.]*auth[\w.]*\.(?:require|authenticate)\w*|(?:[\w.]*\.)?require_(?:auth|login|user|session|admin|role|scope|any_scope)\w*)$", re.I)
+    GUARD = re.compile(r"(?:[\w.]*auth[\w.]*\.(?:require|authenticate)\w*|(?:[\w.]*\.)?require_(?:auth|login|user|session|admin|role|scope|any_scope|(?:api|write|read|access|admin)_(?:key|token))\w*)$", re.I)
 
     def __init__(self, texts: dict[str, str], auth_names=()) -> None:
         self.texts, self.names = texts, set(auth_names)

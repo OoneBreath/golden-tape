@@ -190,6 +190,7 @@ priv fn two(req: http.Request) -> http.Response { http.Response.text(200, "x") }
         fn = "priv fn one(req: http.Request) -> http.Response needs { auth.Auth } fails { E } {\n    %s\n    work()\n}\n"
         for first in ('let who = auth.require(req, "read")?', 'let _ = try { auth.require(req, "read")? } catch { E { a } => return a.clone() }',
                       'let .Ok(who) = try auth.require(req) else { return no() }',
+                      'let site = require_write_key(req)?', 'let site = store.require_api_key(req)?',
                       'let who = auth.authenticate(req) catch { e => fail E { a: no() } }'):
             self.assertEqual(self._routes(".Reply(one(req))", fn % first)["/api/one"], ["(in function)"], first)
         self.assertEqual(self._routes('match (try auth.require(req, "x")) { .Ok(_) => yes(), .Err(no) => no.clone() }')["/api/one"], ["(in function)"])
@@ -197,7 +198,7 @@ priv fn two(req: http.Request) -> http.Response { http.Response.text(200, "x") }
     def test_when_in_doubt_it_is_open(self):
         fn = "priv fn one(req: http.Request) -> http.Response {\n    %s\n    work()\n}\n"
         for first in ('let who = try auth.require(req)', 'let who = auth.require(req) ?? guest()', 'erase_all()\n    auth.require(req)?',
-                      '// auth.require(req)?', 'if careful { auth.require(req)? }', 'log("auth.require(req)?")',
+                      'let name = require_key(body, "name")?', '// auth.require(req)?', 'if careful { auth.require(req)? }', 'log("auth.require(req)?")',
                       'let who = auth.authenticate(req) catch { e => guest() }', 'let _ = try { auth.require(req)? } catch { _ => () }'):
             self.assertEqual(self._routes(".Reply(one(req))", fn % first)["/api/one"], ["(none)"], first)
         self.assertEqual(self._routes("match (try auth.authenticate(req)) { .Ok(u) => page(u), .Err(_) => page(guest) }")["/api/one"], ["(none)"])

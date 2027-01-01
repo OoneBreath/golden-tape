@@ -453,9 +453,10 @@ shop: 1 change(s) need your yes or no.
 
 Reason given by whoever asks (not checked): the export needs it
 
-YES: pass on this code: k7mq-x2hd-9vpa
+YES: paste this code in the chat with the agent: k7mq-x2hd-9vpa
+     Or type it yourself, in the repository: golden-tape accept . --code k7mq-x2hd-9vpa
      It is valid for exactly these changes, once, for 24 hours.
-NO:  do nothing.
+NO:  do nothing, or tell the agent no. The change stays blocked.
 ```
 
 With the code, `golden-tape accept . --code k7mq-x2hd-9vpa` records the yes.

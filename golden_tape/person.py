@@ -135,8 +135,9 @@ def question(name: str, changes: list[Change], reason: str, code: str) -> str:
         if c.where:
             out.append(f"   in {c.where[0]}")
     out += ["", f"Reason given by whoever asks (not checked): {reason}", "",
-            f"YES: pass on this code: {code}", "     It is valid for exactly these changes, once, for 24 hours.",
-            "NO:  do nothing."]
+            f"YES: paste this code in the chat with the agent: {code}",
+            "     Or type it yourself, in the repository: golden-tape accept . --code " + code, "     It is valid for exactly these changes, once, for 24 hours.",
+            "NO:  do nothing, or tell the agent no. The change stays blocked."]
     return "\n".join(out) + "\n"
 
 
